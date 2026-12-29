@@ -1,0 +1,319 @@
+namespace blood2d.graphics
+
+pub const CMD_QUAD: u32 = 0
+pub const CMD_SPRITE: u32 = 1
+pub const CMD_SDF: u32 = 2
+/// Control command: sets hardware scissor/clip rectangle `(x, y, w, h)` in screen pixels.
+pub const CMD_CLIP_SET: u32 = 3
+/// Control command: resets hardware scissor/clip rectangle to the full viewport.
+pub const CMD_CLIP_RESET: u32 = 4
+/// First custom shader/material command kind (`16..19` = material slots `0..3`).
+/// Pairs with `info.json` `"custom_shader": { "frag": "shaders/custom.frag" }`.
+pub const CMD_CUSTOM_BASE: u32 = 16
+pub const MAX_CUSTOM_MATERIALS: u32 = 4
+
+/// Maximum number of draw commands accepted per frame by the native Android host (`game_jni.cpp`).
+/// Cull off-screen tiles and keep minimap/particle counts within this budget to avoid truncation.
+pub const MAX_DRAW_CMDS: u64 = 2048
+
+/// DrawCmd flag: atlas sub-rect is stored rotated 90° clockwise (renderer remaps UV corners).
+pub const UV_FLAG_ROTATED_CW: u32 = 1
+/// DrawCmd flag: mirror texture horizontally.
+pub const UV_FLAG_FLIP_X: u32 = 2
+/// DrawCmd flag: mirror texture vertically.
+pub const UV_FLAG_FLIP_Y: u32 = 4
+
+/// Fixed-layout GPU draw command transferred in batches across the C ABI (one JNI call/frame).
+/// tex_id == 0 draws a solid colored quad; tex_id > 0 samples texture slot `tex_id` with (u0,v0)-(u1,v1).
+/// `rotation` is radians clockwise in screen space around normalized pivot `(pivot_x, pivot_y)`.
+/// `flags` carries UV orientation bits (`UV_FLAG_*`).
+@repr(C) @derive(Copy)
+pub struct DrawCmd {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    pub u0: f32 = 0.0
+    pub v0: f32 = 0.0
+    pub u1: f32 = 1.0
+    pub v1: f32 = 1.0
+    pub r: f32 = 1.0
+    pub g: f32 = 1.0
+    pub b: f32 = 1.0
+    pub a: f32 = 1.0
+    pub rotation: f32 = 0.0
+    pub pivot_x: f32 = 0.5
+    pub pivot_y: f32 = 0.5
+    pub tex_id: u32 = 0
+    pub kind: u32 = 0
+    pub flags: u32 = 0
+}
+
+pub fn quad_cmd(rect: blood2d.math.Rect, color: blood2d.math.Color) -> DrawCmd {
+    DrawCmd {
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+        u0: 0.0,
+        v0: 0.0,
+        u1: 1.0,
+        v1: 1.0,
+        r: color.r,
+        g: color.g,
+        b: color.b,
+        a: color.a,
+        rotation: 0.0,
+        pivot_x: 0.5,
+        pivot_y: 0.5,
+        tex_id: 0,
+        kind: CMD_QUAD,
+        flags: 0,
+    }
+}
+
+pub fn quad_cmd_rotated(
+    rect: blood2d.math.Rect,
+    color: blood2d.math.Color,
+    rotation: f32,
+    pivot_x: f32,
+    pivot_y: f32,
+) -> DrawCmd {
+    DrawCmd {
+        rotation,
+        pivot_x,
+        pivot_y,
+        ..quad_cmd(rect, color)
+    }
+}
+
+pub fn sprite_cmd(
+    tex_id: u32,
+    rect: blood2d.math.Rect,
+    uv: blood2d.math.Rect,
+    tint: blood2d.math.Color,
+) -> DrawCmd {
+    DrawCmd {
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+        u0: uv.x,
+        v0: uv.y,
+        u1: uv.x + uv.w,
+        v1: uv.y + uv.h,
+        r: tint.r,
+        g: tint.g,
+        b: tint.b,
+        a: tint.a,
+        rotation: 0.0,
+        pivot_x: 0.5,
+        pivot_y: 0.5,
+        tex_id,
+        kind: CMD_SPRITE,
+        flags: 0,
+    }
+}
+
+/// Textured sprite with clockwise rotation (radians) around normalized pivot `(pivot_x, pivot_y)`.
+pub fn sprite_cmd_ex(
+    tex_id: u32,
+    rect: blood2d.math.Rect,
+    uv: blood2d.math.Rect,
+    tint: blood2d.math.Color,
+    rotation: f32,
+    pivot_x: f32,
+    pivot_y: f32,
+) -> DrawCmd {
+    DrawCmd {
+        rotation,
+        pivot_x,
+        pivot_y,
+        ..sprite_cmd(tex_id, rect, uv, tint)
+    }
+}
+
+/// Draws a manifest-packed asset frame. `rect` is the full untrimmed destination rectangle;
+/// the draw quad is inset to the trimmed region and marked with atlas rotation flags.
+pub fn sprite_frame_cmd(
+    entry: blood2d.assets.AssetEntry,
+    frame: blood2d.assets.FrameInfo,
+    rect: blood2d.math.Rect,
+    tint: blood2d.math.Color,
+) -> DrawCmd {
+    sprite_frame_cmd_ex(entry, frame, rect, tint, 0.0, 0.5, 0.5, false, false)
+}
+
+/// Draws a manifest-packed frame with rotation around the untrimmed rect pivot and optional flipping.
+pub fn sprite_frame_cmd_ex(
+    entry: blood2d.assets.AssetEntry,
+    frame: blood2d.assets.FrameInfo,
+    rect: blood2d.math.Rect,
+    tint: blood2d.math.Color,
+    rotation: f32,
+    pivot_x: f32,
+    pivot_y: f32,
+    flip_x: bool,
+    flip_y: bool,
+) -> DrawCmd {
+    let fw = if entry.width > 0 { entry.width.to_f32() } else { 1.0 }
+    let fh = if entry.height > 0 { entry.height.to_f32() } else { 1.0 }
+    let tw = if frame.w > 0.0 { frame.w } else { fw }
+    let th = if frame.h > 0.0 { frame.h } else { fh }
+    let sx = rect.w / fw
+    let sy = rect.h / fh
+    let dx = rect.x + frame.x * sx
+    let dy = rect.y + frame.y * sy
+    let dw = tw * sx
+    let dh = th * sy
+    let pivot_screen_x = rect.x + rect.w * pivot_x
+    let pivot_screen_y = rect.y + rect.h * pivot_y
+    let px = if dw > 0.0 { (pivot_screen_x - dx) / dw } else { 0.5 }
+    let py = if dh > 0.0 { (pivot_screen_y - dy) / dh } else { 0.5 }
+    let flags = (frame.flags & blood2d.assets.FRAME_FLAG_ROTATED_CW)
+        | (if flip_x { UV_FLAG_FLIP_X } else { 0u32 })
+        | (if flip_y { UV_FLAG_FLIP_Y } else { 0u32 })
+    let uv = blood2d.math.Rect.new(frame.u0, frame.v0, frame.u1 - frame.u0, frame.v1 - frame.v0)
+    let base = sprite_cmd_ex(entry.slot, blood2d.math.Rect.new(dx, dy, dw, dh), uv, tint, rotation, px, py)
+    DrawCmd { flags, ..base }
+}
+
+/// Emits a zero-vertex control command restricting subsequent draws to `rect` (screen pixels).
+pub fn clip_push_cmd(rect: blood2d.math.Rect) -> DrawCmd {
+    DrawCmd {
+        x: rect.x,
+        y: rect.y,
+        w: if rect.w > 0.0 { rect.w } else { 0.0 },
+        h: if rect.h > 0.0 { rect.h } else { 0.0 },
+        kind: CMD_CLIP_SET,
+        ..DrawCmd {}
+    }
+}
+
+/// Emits a zero-vertex control command restoring the full-viewport scissor rectangle.
+pub fn clip_reset_cmd() -> DrawCmd {
+    DrawCmd {
+        kind: CMD_CLIP_RESET,
+        ..DrawCmd {}
+    }
+}
+
+/// Draw command sampled as a Signed Distance Field (smooth anti-aliased scaling via `fwidth`).
+pub fn sdf_cmd(
+    tex_id: u32,
+    rect: blood2d.math.Rect,
+    uv: blood2d.math.Rect,
+    tint: blood2d.math.Color,
+) -> DrawCmd {
+    DrawCmd {
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+        u0: uv.x,
+        v0: uv.y,
+        u1: uv.x + uv.w,
+        v1: uv.y + uv.h,
+        r: tint.r,
+        g: tint.g,
+        b: tint.b,
+        a: tint.a,
+        tex_id,
+        kind: CMD_SDF,
+        flags: 0,
+    }
+}
+
+/// Emits a quad/sprite rendered with optional custom shader/material slot (`0..3`).
+/// When no custom shader is bundled in `info.json`, renderers fall back to the default batch shader.
+pub fn custom_cmd(
+    material_id: u32,
+    tex_id: u32,
+    rect: blood2d.math.Rect,
+    uv: blood2d.math.Rect,
+    tint: blood2d.math.Color,
+    rotation: f32,
+    flags: u32,
+) -> DrawCmd {
+    let slot = if material_id >= MAX_CUSTOM_MATERIALS { 0u32 } else { material_id }
+    DrawCmd {
+        x: rect.x,
+        y: rect.y,
+        w: rect.w,
+        h: rect.h,
+        u0: uv.x,
+        v0: uv.y,
+        u1: uv.x + uv.w,
+        v1: uv.y + uv.h,
+        r: tint.r,
+        g: tint.g,
+        b: tint.b,
+        a: tint.a,
+        rotation,
+        pivot_x: 0.5,
+        pivot_y: 0.5,
+        tex_id,
+        kind: CMD_CUSTOM_BASE + slot,
+        flags,
+    }
+}
+
+/// Appends a command into `out` if capacity remains. Returns the updated count.
+pub fn push_cmd(mut out: [DrawCmd], count: u64, cmd: DrawCmd) -> u64 {
+    if count >= out.len() {
+        return count
+    }
+    out[count] = cmd
+    count + 1
+}
+
+/// Computes normalized UV rect for frame `frame_index` in a horizontal sprite strip.
+pub fn strip_frame_uv(frame_index: u32, frame_count: u32) -> blood2d.math.Rect {
+    if frame_count == 0 {
+        return blood2d.math.Rect.new(0.0, 0.0, 1.0, 1.0)
+    }
+    let idx = frame_index % frame_count
+    let inv = 1.0 / frame_count.to_f32()
+    blood2d.math.Rect.new(idx.to_f32() * inv, 0.0, inv, 1.0)
+}
+
+test "draw command batching and strip uv computation" {
+    let cmds: [DrawCmd; 4] = [DrawCmd {}, DrawCmd {}, DrawCmd {}, DrawCmd {}]
+    let n: u64 = 0
+    n = push_cmd(mut cmds, n, quad_cmd(blood2d.math.Rect.new(10.0, 20.0, 30.0, 40.0), blood2d.math.Color.white()))
+    let uv = strip_frame_uv(1, 4)
+    n = push_cmd(mut cmds, n, sprite_cmd(1, blood2d.math.Rect.new(0.0, 0.0, 16.0, 16.0), uv, blood2d.math.Color.white()))
+    assert n == 2
+    assert cmds[0].kind == CMD_QUAD
+    assert cmds[0].tex_id == 0
+    assert cmds[1].kind == CMD_SPRITE
+    assert cmds[1].tex_id == 1
+    assert cmds[1].u0 == 0.25
+    assert cmds[1].u1 == 0.5
+    let rot = sprite_cmd_ex(1, blood2d.math.Rect.new(0.0, 0.0, 16.0, 16.0), uv, blood2d.math.Color.white(), 1.5, 0.5, 0.5)
+    assert rot.rotation == 1.5 && rot.pivot_x == 0.5
+    assert std.mem.size_of<DrawCmd>() == 72
+}
+
+test "trimmed and rotated frames inset the draw quad and carry uv flags" {
+    let table = blood2d.assets.AssetTable {}
+    assert table.register_frame("hero.aseprite", 1, 32, 32, 1, 100, 0, 0, 0.25, 0.5, 0.75, 1.0, 4.0, 8.0, 16.0, 12.0, blood2d.assets.FRAME_FLAG_ROTATED_CW) == 0
+    let hero = table.find("hero.aseprite")
+    let frame = table.frame_info(hero, 0)
+    let rect = blood2d.math.Rect.new(100.0, 200.0, 64.0, 64.0)
+    let cmd = sprite_frame_cmd_ex(hero, frame, rect, blood2d.math.Color.white(), 0.0, 0.5, 0.5, true, false)
+    assert cmd.x == 108.0 && cmd.y == 216.0 && cmd.w == 32.0 && cmd.h == 24.0
+    assert (cmd.flags & UV_FLAG_ROTATED_CW) != 0 && (cmd.flags & UV_FLAG_FLIP_X) != 0
+    assert cmd.pivot_x == 0.75 && cmd.pivot_y == 0.6666667
+    assert cmd.u0 == 0.25 && cmd.u1 == 0.75
+}
+
+test "scissor clip control commands carry screen rect without changing DrawCmd size" {
+    let clip = clip_push_cmd(blood2d.math.Rect.new(12.0, 24.0, 200.0, 120.0))
+    assert clip.kind == CMD_CLIP_SET && clip.x == 12.0 && clip.y == 24.0 && clip.w == 200.0 && clip.h == 120.0
+    let reset = clip_reset_cmd()
+    assert reset.kind == CMD_CLIP_RESET
+    let custom = custom_cmd(2u32, 1u32, blood2d.math.Rect.new(0.0, 0.0, 32.0, 32.0), blood2d.math.Rect.new(0.0, 0.0, 1.0, 1.0), blood2d.math.Color.white(), 0.25, 0u32)
+    assert custom.kind == CMD_CUSTOM_BASE + 2u32 && custom.tex_id == 1u32 && custom.rotation == 0.25
+    assert std.mem.size_of<DrawCmd>() == 72
+}

@@ -1,0 +1,517 @@
+namespace bloodwave
+
+// UI layout helpers (virtual coordinates)
+pub fn mute_btn(safe: blood2d.math.Rect) -> blood2d.math.Rect { blood2d.math.Rect.new(safe.right() - 56.0, safe.y + 14.0, 42.0, 42.0) }
+pub fn pause_btn(safe: blood2d.math.Rect) -> blood2d.math.Rect { blood2d.math.Rect.new(safe.right() - 106.0, safe.y + 14.0, 42.0, 42.0) }
+pub fn dash_btn(safe: blood2d.math.Rect) -> blood2d.math.Rect { blood2d.math.Rect.new(safe.right() - 92.0, safe.bottom() - 108.0, 74.0, 74.0) }
+pub fn play_btn() -> blood2d.math.Rect { blood2d.math.Rect.new(80.0, 520.0, 380.0, 76.0) }
+pub fn floors_btn() -> blood2d.math.Rect { blood2d.math.Rect.new(80.0, 616.0, 380.0, 70.0) }
+pub fn floors_list_rect() -> blood2d.math.Rect { blood2d.math.Rect.new(36.0, 204.0, 468.0, 562.0) }
+pub fn floors_max_scroll() -> f32 { (MAX_FLOORS.to_f32() * 96.0 - 12.0) - floors_list_rect().h }
+pub fn back_btn() -> blood2d.math.Rect { blood2d.math.Rect.new(150.0, 788.0, 240.0, 56.0) }
+pub fn upg_card_btn(idx: u32) -> blood2d.math.Rect { blood2d.math.Rect.new(55.0, 330.0 + idx.to_f32() * 98.0, 430.0, 82.0) }
+pub fn modal_btn_top() -> blood2d.math.Rect { blood2d.math.Rect.new(115.0, 476.0, 310.0, 60.0) }
+pub fn modal_btn_bot() -> blood2d.math.Rect { blood2d.math.Rect.new(115.0, 552.0, 310.0, 60.0) }
+
+priv fn draw_centered_sdf(font: blood2d.graphics.BitmapFont, mut out: [blood2d.graphics.DrawCmd], count: u64, text: [u8], cx: f32, y: f32, scale: f32, c: blood2d.math.Color) -> u64 {
+    let shift = if font.has_metrics != 0 && font.is_sdf != 0 { 9.0 * scale } else { 0.0 }
+    font.draw_centered(mut out, count, text, cx - shift, y, scale, c)
+}
+
+priv fn draw_u32_centered_sdf(font: blood2d.graphics.BitmapFont, mut out: [blood2d.graphics.DrawCmd], count: u64, value: u32, cx: f32, y: f32, scale: f32, c: blood2d.math.Color) -> u64 {
+    let buf: [u8; 10] = [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let len: u64 = 0
+    if value == 0u32 {
+        buf[0] = 48u8; len = 1
+    } else {
+        let rev: [u8; 10] = [0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        let v = value
+        while v > 0u32 && len < 10 {
+            rev[len] = (48u32 + (v % 10u32)).to_u8(); v /= 10u32; len += 1
+        }
+        for i in 0..len { buf[i] = rev[len - 1 - i] }
+    }
+    draw_centered_sdf(font, mut out, count, buf[..len], cx, y, scale, c)
+}
+
+priv fn draw_btn(font: blood2d.graphics.BitmapFont, vp: blood2d.math.Viewport, mut out: [blood2d.graphics.DrawCmd], count: u64, r: blood2d.math.Rect, label: [u8], bg: blood2d.math.Color, border: blood2d.math.Color, tc: blood2d.math.Color, scale: f32) -> u64 {
+    let rs = vp.to_screen_rect(r)
+    let n = blood2d.graphics.push_cmd(mut out, count, blood2d.graphics.quad_cmd(rs, bg))
+    n = blood2d.graphics.rect_outline_cmds(mut out, n, rs, vp.to_screen_scale(2.0), border)
+    let p = vp.virtual_to_screen(r.x + r.w * 0.5, r.y + r.h * 0.5 - 15.0)
+    if font.valid() { draw_centered_sdf(font, mut out, n, label, p.x, p.y, scale, tc) }
+    else { blood2d.graphics.draw_text_centered(mut out, n, label, p.x, p.y, scale * 3.0, tc) }
+}
+
+priv fn draw_speaker(vp: blood2d.math.Viewport, mut out: [blood2d.graphics.DrawCmd], count: u64, r: blood2d.math.Rect, muted: bool, bg: blood2d.math.Color, cyan: blood2d.math.Color, red: blood2d.math.Color, div: blood2d.math.Color) -> u64 {
+    let rs = vp.to_screen_rect(r)
+    let fg = if muted { red } else { cyan }
+    let n = blood2d.graphics.push_cmd(mut out, count, blood2d.graphics.quad_cmd(rs, bg))
+    n = blood2d.graphics.rect_outline_cmds(mut out, n, rs, vp.to_screen_scale(1.8), if muted { red } else { div })
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx - 10.0, cy - 4.0, 5.5, 8.0)), fg))
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx - 4.5, cy - 6.0, 3.0, 12.0)), fg))
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx - 1.5, cy - 8.5, 2.5, 17.0)), fg))
+    if muted {
+        let p0 = vp.virtual_to_screen(cx + 4.0, cy - 5.0)
+        let p1 = vp.virtual_to_screen(cx + 11.0, cy + 5.0)
+        let p2 = vp.virtual_to_screen(cx + 11.0, cy - 5.0)
+        let p3 = vp.virtual_to_screen(cx + 4.0, cy + 5.0)
+        let th = vp.to_screen_scale(2.2)
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.line_cmd(p0.x, p0.y, p1.x, p1.y, th, red))
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.line_cmd(p2.x, p2.y, p3.x, p3.y, th, red))
+    } else {
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx + 4.5, cy - 4.5, 2.2, 9.0)), cyan))
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx + 8.5, cy - 8.0, 2.2, 16.0)), cyan))
+    }
+    n
+}
+
+priv fn draw_pause_btn(vp: blood2d.math.Viewport, mut out: [blood2d.graphics.DrawCmd], count: u64, r: blood2d.math.Rect, bg: blood2d.math.Color, border: blood2d.math.Color, fg: blood2d.math.Color) -> u64 {
+    let rs = vp.to_screen_rect(r)
+    let n = blood2d.graphics.push_cmd(mut out, count, blood2d.graphics.quad_cmd(rs, bg))
+    n = blood2d.graphics.rect_outline_cmds(mut out, n, rs, vp.to_screen_scale(1.8), border)
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx - 5.5, cy - 7.5, 3.8, 15.0)), fg))
+    blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx + 1.8, cy - 7.5, 3.8, 15.0)), fg))
+}
+
+/// Crisp vector Dash icon (speed trails + bold double chevron `>>`) with cooldown fill.
+priv fn draw_dash_btn(
+    vp: blood2d.math.Viewport,
+    mut out: [blood2d.graphics.DrawCmd],
+    count: u64,
+    r: blood2d.math.Rect,
+    dash_cd: f32,
+    panel_bg: blood2d.math.Color,
+    cyan: blood2d.math.Color,
+    muted: blood2d.math.Color,
+    divider: blood2d.math.Color,
+) -> u64 {
+    let ready = dash_cd <= 0.0
+    let rs = vp.to_screen_rect(r)
+    let bg = if ready { blood2d.math.Color.rgba(0.06, 0.24, 0.34, 0.88) } else { panel_bg }
+    let n = blood2d.graphics.push_cmd(mut out, count, blood2d.graphics.quad_cmd(rs, bg))
+    if !ready {
+        let pct = blood2d.math.clamp_f32(1.0 - dash_cd / 1.10, 0.0, 1.0)
+        let fh = (r.h - 4.0) * pct
+        if fh > 1.0 {
+            let fr = vp.to_screen_rect(blood2d.math.Rect.new(r.x + 2.0, r.bottom() - 2.0 - fh, r.w - 4.0, fh))
+            n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(fr, blood2d.math.Color.rgba(0.09, 0.32, 0.44, 0.45)))
+        }
+    }
+    n = blood2d.graphics.rect_outline_cmds(mut out, n, rs, vp.to_screen_scale(2.2), if ready { cyan } else { divider })
+    let fg = if ready { cyan } else { muted }
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    let th = vp.to_screen_scale(4.2)
+
+    // Left speed trail bars
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx - 21.0, cy - 11.0, 10.0, 3.2)), fg))
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx - 24.0, cy - 1.6, 15.0, 3.2)), fg))
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(cx - 19.0, cy + 7.8, 9.0, 3.2)), fg))
+
+    // Rear chevron (>)
+    let a0 = vp.virtual_to_screen(cx - 5.0, cy - 13.0)
+    let a1 = vp.virtual_to_screen(cx + 6.0, cy)
+    let a2 = vp.virtual_to_screen(cx - 5.0, cy + 13.0)
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.line_cmd(a0.x, a0.y, a1.x, a1.y, th, fg))
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.line_cmd(a1.x, a1.y, a2.x, a2.y, th, fg))
+
+    // Front chevron (>)
+    let b0 = vp.virtual_to_screen(cx + 9.0, cy - 13.0)
+    let b1 = vp.virtual_to_screen(cx + 20.0, cy)
+    let b2 = vp.virtual_to_screen(cx + 9.0, cy + 13.0)
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.line_cmd(b0.x, b0.y, b1.x, b1.y, th, fg))
+    blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.line_cmd(b1.x, b1.y, b2.x, b2.y, th, fg))
+}
+
+priv fn draw_sprite_tag(assets: blood2d.assets.AssetTable, mut out: [blood2d.graphics.DrawCmd], count: u64, path: [u8], tag: [u8], rect: blood2d.math.Rect, time_s: f32, tint: blood2d.math.Color, fallback: blood2d.math.Color, flip_x: bool, rot: f32) -> u64 {
+    let entry = assets.find(path)
+    if entry.slot > 0u32 {
+        let clip = assets.tag_clip(path, tag, 140u32)
+        let frame = assets.frame_info(entry, clip.sample(time_s))
+        blood2d.graphics.push_cmd(mut out, count, blood2d.graphics.sprite_frame_cmd_ex(entry, frame, rect, tint, rot, 0.5, 0.5, flip_x, false))
+    } else {
+        blood2d.graphics.push_cmd(mut out, count, blood2d.graphics.quad_cmd(rect, fallback))
+    }
+}
+
+priv fn draw_sprite_frame_rot(assets: blood2d.assets.AssetTable, mut out: [blood2d.graphics.DrawCmd], count: u64, path: [u8], frame_idx: u32, rect: blood2d.math.Rect, tint: blood2d.math.Color, fallback: blood2d.math.Color, rot: f32) -> u64 {
+    let entry = assets.find(path)
+    if entry.slot > 0u32 {
+        let frame = assets.frame_info(entry, frame_idx)
+        blood2d.graphics.push_cmd(mut out, count, blood2d.graphics.sprite_frame_cmd_ex(entry, frame, rect, tint, rot, 0.5, 0.5, false, false))
+    } else {
+        blood2d.graphics.push_cmd(mut out, count, blood2d.graphics.quad_cmd(rect, fallback))
+    }
+}
+
+pub fn build_draw_commands(s: GameState, assets: blood2d.assets.AssetTable, mut out: [blood2d.graphics.DrawCmd]) -> u32 {
+    if s.initialized == 0u32 { return 0u32 }
+    let n: u64 = 0
+    let vp = s.viewport
+    let safe = vp.safe_rect()
+    let vis = vp.visible_rect()
+    let font = blood2d.graphics.BitmapFont.from_assets(assets, FONT_PATH)
+    let cur = s.scenes.top()
+
+    let bg_void = blood2d.math.Color.from_hex(0x090B12, 1.0)
+    let panel_bg = blood2d.math.Color.rgba(0.05, 0.07, 0.11, 0.92)
+    let btn_bg = blood2d.math.Color.rgba(0.09, 0.12, 0.19, 0.94)
+    let divider = blood2d.math.Color.from_hex(0x1E293B, 1.0)
+    let crimson = blood2d.math.Color.from_hex(0xF43F5E, 1.0)
+    let amber = blood2d.math.Color.from_hex(0xFF6B00, 1.0)
+    let amber_core = blood2d.math.Color.from_hex(0xFFF099, 1.0)
+    let cyan = blood2d.math.Color.from_hex(0x38BDF8, 1.0)
+    let gold = blood2d.math.Color.from_hex(0xFACC15, 1.0)
+    let emerald = blood2d.math.Color.from_hex(0x10B981, 1.0)
+    let slate = blood2d.math.Color.from_hex(0xCBD5E1, 1.0)
+    let muted = blood2d.math.Color.from_hex(0x64748B, 1.0)
+    let t_scale = vp.to_screen_scale(1.65)
+    let b_scale = vp.to_screen_scale(0.96)
+    let sm_scale = vp.to_screen_scale(0.72)
+
+    n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(vis), bg_void))
+
+    let in_dungeon = cur == SCENE_PLAYING || cur == SCENE_LEVEL_UP || cur == SCENE_PAUSED || cur == SCENE_CLEAR || cur == SCENE_GAME_OVER
+    if in_dungeon {
+        let half_w = vis.w * 0.5 + TILE_SZ
+        let half_h = vis.h * 0.5 + TILE_SZ
+        let c0 = blood2d.math.max_f32(0.0, (s.camera.x - half_w) / TILE_SZ).to_i32()
+        let c1 = blood2d.math.min_f32((s.map_w - 1u32).to_f32(), (s.camera.x + half_w) / TILE_SZ).to_i32()
+        let r0 = blood2d.math.max_f32(0.0, (s.camera.y - half_h) / TILE_SZ).to_i32()
+        let r1 = blood2d.math.min_f32((s.map_h - 1u32).to_f32(), (s.camera.y + half_h) / TILE_SZ).to_i32()
+        for ry in r0..(r1 + 1) {
+            for rx in c0..(c1 + 1) {
+                let idx = (ry.to_u32() * s.map_w + rx.to_u32()).to_u64()
+                let explored = s.fog[idx] != 0u8
+                let sr = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(rx.to_f32() * TILE_SZ, ry.to_f32() * TILE_SZ, TILE_SZ + 0.6, TILE_SZ + 0.6))
+                let tint = if explored { blood2d.math.Color.white() } else { blood2d.math.Color.rgba(0.28, 0.30, 0.40, 1.0) }
+                if s.map[idx] == T_WALL {
+                    n = draw_sprite_frame_rot(assets, mut out, n, WALL_PATH, 0u32, sr, tint, blood2d.math.Color.from_hex(0x273449, 1.0), 0.0)
+                } else {
+                    n = draw_sprite_frame_rot(assets, mut out, n, FLOOR_PATH, 0u32, sr, tint, blood2d.math.Color.from_hex(0x111726, 1.0), 0.0)
+                }
+            }
+        }
+
+        // Exit Door
+        let dr = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(s.exit_x - 28.0, s.exit_y - 28.0, 56.0, 56.0))
+        n = draw_sprite_tag(assets, mut out, n, DOOR_PATH, if s.key_state == 2u8 { "open" } else { "locked" }, dr, s.anim_time, blood2d.math.Color.white(), emerald, false, 0.0)
+
+        // Golden Key
+        if s.key_state == 1u8 {
+            let kr = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(s.key_x - 18.0, s.key_y - 18.0, 36.0, 36.0))
+            n = draw_sprite_tag(assets, mut out, n, KEY_PATH, "float", kr, s.anim_time, blood2d.math.Color.white(), gold, false, 0.0)
+        }
+
+        // XP Gems
+        for i in 0..MAX_GEMS {
+            let g = s.gems[i]
+            if g.alive == 0u8 { continue }
+            let gr = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(g.x - 11.0, g.y - 11.0, 22.0, 22.0))
+            n = draw_sprite_tag(assets, mut out, n, GEM_PATH, "pulse", gr, s.anim_time + i.to_f32() * 0.15, blood2d.math.Color.white(), cyan, false, 0.0)
+        }
+
+        // Enemies (3 melee + 2 ranged + enlarged Archer/Mage/Warden Boss, hidden in unexplored fog)
+        let bkind = floor_boss_kind(s.floor)
+        for i in 0..MAX_ENEMIES {
+            let e = s.enemies[i]
+            if e.alive == 0u8 { continue }
+            let etx = (e.x / TILE_SZ).to_i32()
+            let ety = (e.y / TILE_SZ).to_i32()
+            if etx < 0 || ety < 0 || etx >= s.map_w.to_i32() || ety >= s.map_h.to_i32() { continue }
+            if e.kind != E_BOSS && s.fog[(ety.to_u32() * s.map_w + etx.to_u32()).to_u64()] == 0u8 { continue }
+            let sz: f32 = if e.kind == E_BOSS { 62.0 } else { 36.0 }
+            let er = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(e.x - sz * 0.5, e.y - sz * 0.5, sz, sz))
+            let etint = if e.flash > 0u8 { blood2d.math.Color.from_hex(0xFFFFFF, 1.0) } else { blood2d.math.Color.white() }
+            if e.kind == E_BOSS {
+                if bkind == E_ARCHER {
+                    let abr = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(e.x - 34.0, e.y - 36.0, 68.0, 68.0))
+                    n = draw_sprite_tag(assets, mut out, n, ARCHER_PATH, "draw", abr, s.anim_time, etint, gold, e.x > s.px, 0.0)
+                } else if bkind == E_CULTIST {
+                    let mbr = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(e.x - 35.0, e.y - 38.0, 70.0, 70.0))
+                    n = draw_sprite_tag(assets, mut out, n, CULTIST_PATH, "cast", mbr, s.anim_time, etint, amber, e.x > s.px, 0.0)
+                } else {
+                    n = draw_sprite_tag(assets, mut out, n, BOSS_PATH, "march", er, s.anim_time, etint, crimson, false, 0.0)
+                }
+                let hp_r = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(e.x - 36.0, e.y - 46.0, 72.0, 7.0))
+                let pct = if e.max_hp > 0 { e.hp.to_f32() / e.max_hp.to_f32() } else { 0.0 }
+                let bar_c = if bkind == E_ARCHER { gold } else if bkind == E_CULTIST { amber } else { crimson }
+                n = blood2d.graphics.progress_bar_cmds(mut out, n, hp_r, pct, divider, bar_c)
+            } else if e.kind == E_CULTIST {
+                let wr = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(e.x - 21.0, e.y - 24.0, 42.0, 42.0))
+                n = draw_sprite_tag(assets, mut out, n, CULTIST_PATH, "cast", wr, s.anim_time + i.to_f32() * 0.12, etint, amber, e.x > s.px, 0.0)
+            } else if e.kind == E_ARCHER {
+                n = draw_sprite_tag(assets, mut out, n, ARCHER_PATH, "draw", er, s.anim_time + i.to_f32() * 0.14, etint, emerald, e.x > s.px, 0.0)
+            } else if e.kind == E_SLIME {
+                n = draw_sprite_tag(assets, mut out, n, SLIME_PATH, "hop", er, s.anim_time + i.to_f32() * 0.1, etint, emerald, false, 0.0)
+            } else if e.kind == E_BAT {
+                n = draw_sprite_tag(assets, mut out, n, BAT_PATH, "flap", er, s.anim_time + i.to_f32() * 0.1, etint, crimson, false, 0.0)
+            } else {
+                n = draw_sprite_tag(assets, mut out, n, SKEL_PATH, "walk", er, s.anim_time + i.to_f32() * 0.1, etint, slate, false, 0.0)
+            }
+        }
+
+        // Orbiting spinning Blood Blades (blade.aseprite chakram instead of red bar!)
+        let bcount = s.blade_count.to_u32()
+        for bi in 0..bcount {
+            let ang = s.blade_angle + bi.to_f32() * (6.2831853 / bcount.to_f32())
+            let bx = s.px + fast_cos(ang) * 44.0
+            let by = (s.py - 12.0) + fast_sin(ang) * 44.0
+            let br = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(bx - 15.0, by - 15.0, 30.0, 30.0))
+            n = draw_sprite_frame_rot(assets, mut out, n, BLADE_PATH, 0u32, br, blood2d.math.Color.white(), crimson, s.blade_angle * 3.0 + bi.to_f32())
+        }
+
+        // Subtle crimson blood-casting aura ring when firing bolts
+        if s.cast_flash > 0.0 {
+            let cp = s.camera.world_to_screen(vp, s.px, s.py - 14.0)
+            let cr = vp.to_screen_scale(18.0 + (0.16 - s.cast_flash) * 90.0)
+            n = blood2d.graphics.circle_outline_cmds(mut out, n, cp.x, cp.y, cr, 14u32, vp.to_screen_scale(2.4), blood2d.math.Color.rgba(0.96, 0.25, 0.37, s.cast_flash * 5.0))
+        }
+
+        // Feet-anchored Hero flush with bottom wall (foot collider radius 8.0)
+        let ptint = if s.hit_flash > 0.0 { crimson } else if s.dash_time > 0.0 { cyan } else { blood2d.math.Color.white() }
+        let pr = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(s.px - 28.0, s.py - 44.0, 56.0, 56.0))
+        if cur == SCENE_GAME_OVER {
+            n = draw_sprite_tag(assets, mut out, n, KNIGHT_PATH, "die", pr, s.anim_time, ptint, cyan, s.facing_left != 0u8, 0.0)
+        } else if s.hit_flash > 0.0 {
+            n = draw_sprite_tag(assets, mut out, n, KNIGHT_PATH, "hurt", pr, s.anim_time, ptint, cyan, s.facing_left != 0u8, 0.0)
+        } else if s.attack_anim > 0.0 {
+            n = draw_sprite_tag(assets, mut out, n, KNIGHT_PATH, "attack", pr, s.anim_time, ptint, cyan, s.facing_left != 0u8, 0.0)
+        } else if s.moving != 0u8 && s.move_dir == DIR_UP {
+            n = draw_sprite_tag(assets, mut out, n, KNIGHT_UD_PATH, "walk_up", pr, s.anim_time, ptint, cyan, false, 0.0)
+        } else if s.moving != 0u8 && s.move_dir == DIR_DOWN {
+            n = draw_sprite_tag(assets, mut out, n, KNIGHT_UD_PATH, "walk_down", pr, s.anim_time, ptint, cyan, false, 0.0)
+        } else if s.moving != 0u8 {
+            n = draw_sprite_tag(assets, mut out, n, KNIGHT_PATH, "run", pr, s.anim_time, ptint, cyan, s.facing_left != 0u8, 0.0)
+        } else {
+            n = draw_sprite_tag(assets, mut out, n, KNIGHT_PATH, "idle", pr, s.anim_time, ptint, cyan, s.facing_left != 0u8, 0.0)
+        }
+
+        // Bullets (animated rotated bolt.aseprite, fiery amber wizard bolts, bone arrows, boss shots)
+        for i in 0..MAX_BULLETS {
+            let b = s.bullets[i]
+            if b.alive == 0u8 { continue }
+            let ang = fast_atan2(b.vy, b.vx)
+            if b.from_enemy == B_PLAYER {
+                let br = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(b.x - 8.0, b.y - 8.0, 16.0, 16.0))
+                n = draw_sprite_tag(assets, mut out, n, BOLT_PATH, "fly", br, s.anim_time + i.to_f32() * 0.05, blood2d.math.Color.white(), crimson, false, ang)
+            } else if b.from_enemy == B_ORB {
+                let br = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(b.x - 7.0, b.y - 7.0, 14.0, 14.0))
+                n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd_rotated(br, amber, 0.785, 0.5, 0.5))
+                let cr = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(b.x - 3.5, b.y - 3.5, 7.0, 7.0))
+                n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd_rotated(cr, amber_core, 0.785, 0.5, 0.5))
+            } else if b.from_enemy == B_ARROW {
+                let br = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(b.x - 7.0, b.y - 2.0, 14.0, 4.0))
+                n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd_rotated(br, gold, ang, 0.5, 0.5))
+            } else {
+                let br = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(b.x - 4.0, b.y - 4.0, 8.0, 8.0))
+                n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(br, gold))
+            }
+        }
+
+        // Particles
+        for i in 0..MAX_PARTS {
+            let p = s.parts[i]
+            if p.alive == 0u8 { continue }
+            let sz = p.size.to_f32()
+            let pr2 = s.camera.world_rect_to_screen(vp, blood2d.math.Rect.new(p.x - sz * 0.5, p.y - sz * 0.5, sz, sz))
+            n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(pr2, part_color(p.color_id)))
+        }
+
+        // Top HUD scrim + Mini-map + HP/XP bars
+        let hud_h: f32 = 104.0
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(vis.x, vis.y, vis.w, (safe.y + hud_h) - vis.y)), blood2d.math.Color.rgba(0.03, 0.04, 0.08, 0.86)))
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(vis.x, safe.y + hud_h, vis.w, 1.5)), divider))
+
+        let mm_sz: f32 = 82.0
+        let mm_x = 14.0
+        let mm_y = safe.y + 12.0
+        let mm_r = vp.to_screen_rect(blood2d.math.Rect.new(mm_x, mm_y, mm_sz, mm_sz))
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(mm_r, blood2d.math.Color.rgba(0.04, 0.06, 0.10, 0.94)))
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.clip_push_cmd(mm_r))
+        let cell = mm_sz / s.map_w.to_f32()
+        // Optimized minimap: draw explored wall quads only over dark floor background (cuts quads ~50% on 23x23).
+        for r in 0..s.map_h {
+            for c in 0..s.map_w {
+                let idx = (r * s.map_w + c).to_u64()
+                if s.fog[idx] == 0u8 || s.map[idx] != T_WALL { continue }
+                n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(mm_x + c.to_f32() * cell, mm_y + r.to_f32() * cell, cell + 0.4, cell + 0.4)), blood2d.math.Color.from_hex(0x475569, 1.0)))
+            }
+        }
+        if s.key_state != 2u8 {
+            let mx = mm_x + (s.key_x / (s.map_w.to_f32() * TILE_SZ)) * mm_sz
+            let my = mm_y + (s.key_y / (s.map_h.to_f32() * TILE_SZ)) * mm_sz
+            n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(mx - 2.5, my - 2.5, 5.0, 5.0)), gold))
+        }
+        let exm = mm_x + (s.exit_x / (s.map_w.to_f32() * TILE_SZ)) * mm_sz
+        let eym = mm_y + (s.exit_y / (s.map_h.to_f32() * TILE_SZ)) * mm_sz
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(exm - 2.5, eym - 2.5, 5.0, 5.0)), if s.key_state == 2u8 { emerald } else { crimson }))
+        let pmx = mm_x + (s.px / (s.map_w.to_f32() * TILE_SZ)) * mm_sz
+        let pmy = mm_y + (s.py / (s.map_h.to_f32() * TILE_SZ)) * mm_sz
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(pmx - 2.5, pmy - 2.5, 5.0, 5.0)), cyan))
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.clip_reset_cmd())
+        n = blood2d.graphics.rect_outline_cmds(mut out, n, mm_r, vp.to_screen_scale(1.6), divider)
+
+        let hp_pct = if s.max_hp > 0 { s.hp.to_f32() / s.max_hp.to_f32() } else { 0.0 }
+        n = blood2d.graphics.progress_bar_cmds(mut out, n, vp.to_screen_rect(blood2d.math.Rect.new(110.0, safe.y + 20.0, 290.0, 12.0)), hp_pct, divider, crimson)
+        let xp_pct = if s.xp_next > 0u32 { s.xp.to_f32() / s.xp_next.to_f32() } else { 0.0 }
+        n = blood2d.graphics.progress_bar_cmds(mut out, n, vp.to_screen_rect(blood2d.math.Rect.new(110.0, safe.y + 38.0, 290.0, 8.0)), xp_pct, divider, cyan)
+
+        if font.valid() {
+            let obj_lbl: [u8] = if s.key_state == 0u8 { boss_objective_label(s.floor) } else if s.key_state == 1u8 { "GRAB KEY" } else { "EXIT OPEN" }
+            let obj_c = if s.key_state == 2u8 { emerald } else { gold }
+            let lp = vp.virtual_to_screen(108.0, safe.y + 52.0)
+            n = font.draw(mut out, n, obj_lbl, lp.x, lp.y, sm_scale * 0.90, obj_c)
+            let kp = vp.virtual_to_screen(342.0, safe.y + 52.0)
+            n = font.draw_u32(mut out, n, s.score, kp.x, kp.y, sm_scale * 0.95, slate)
+            let lvp = vp.virtual_to_screen(108.0, safe.y + 76.0)
+            n = font.draw(mut out, n, floor_name(s.floor), lvp.x, lvp.y, sm_scale * 0.72, muted)
+        }
+        n = draw_pause_btn(vp, mut out, n, pause_btn(safe), btn_bg, divider, slate)
+
+        if cur == SCENE_PLAYING {
+            if s.joy_ptr >= 0 {
+                let base_p = vp.virtual_to_screen(s.joy_ox, s.joy_oy)
+                n = blood2d.graphics.circle_outline_cmds(mut out, n, base_p.x, base_p.y, vp.to_screen_scale(44.0), 18u32, vp.to_screen_scale(2.0), blood2d.math.Color.rgba(0.22, 0.74, 0.97, 0.45))
+                let knob_x = s.joy_ox + s.joy_dx * 32.0
+                let knob_y = s.joy_oy + s.joy_dy * 32.0
+                n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(knob_x - 14.0, knob_y - 14.0, 28.0, 28.0)), blood2d.math.Color.rgba(0.22, 0.74, 0.97, 0.65)))
+            }
+            n = draw_dash_btn(vp, mut out, n, dash_btn(safe), s.dash_cd, panel_bg, cyan, muted, divider)
+        }
+    }
+
+    // Scene overlays
+    if cur == SCENE_MENU {
+        let em_k = vp.to_screen_rect(blood2d.math.Rect.new(124.0, 326.0, 136.0, 136.0))
+        let em_b = vp.to_screen_rect(blood2d.math.Rect.new(280.0, 326.0, 136.0, 136.0))
+        n = draw_sprite_tag(assets, mut out, n, KNIGHT_PATH, "run", em_k, s.anim_time, blood2d.math.Color.white(), cyan, false, 0.0)
+        n = draw_sprite_tag(assets, mut out, n, BOSS_PATH, "march", em_b, s.anim_time, blood2d.math.Color.white(), crimson, false, 0.0)
+        if font.valid() {
+            let tp = vp.virtual_to_screen(VIRTUAL_W * 0.5, 168.0)
+            n = draw_centered_sdf(font, mut out, n, "BLOODWAVE", tp.x, tp.y, t_scale * 1.24, crimson)
+            let sp = vp.virtual_to_screen(VIRTUAL_W * 0.5, 258.0)
+            n = draw_centered_sdf(font, mut out, n, "Maze Dungeon Survivors", sp.x, sp.y, sm_scale * 1.18, slate)
+        }
+        n = draw_btn(font, vp, mut out, n, play_btn(), "PLAY", btn_bg, crimson, gold, b_scale * 1.12)
+        n = draw_btn(font, vp, mut out, n, floors_btn(), "FLOORS", btn_bg, divider, slate, b_scale * 1.08)
+    } else if cur == SCENE_FLOORS {
+        let lr = floors_list_rect()
+        let lrs = vp.to_screen_rect(lr)
+        if font.valid() {
+            let tp = vp.virtual_to_screen(VIRTUAL_W * 0.5, 146.0)
+            n = draw_centered_sdf(font, mut out, n, "SELECT FLOOR", tp.x, tp.y, t_scale * 0.80, crimson)
+        }
+        // Scissor-clipped vertical scrolling list of all 10 floors
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.clip_push_cmd(lrs))
+        for i in 0..MAX_FLOORS {
+            let fl = i + 1u32
+            let cy = lr.y + i.to_f32() * 96.0 - s.floors_scroll
+            if cy + 84.0 < lr.y || cy > lr.bottom() { continue }
+            let unlocked = fl <= s.unlocked_floor
+            let cr = blood2d.math.Rect.new(lr.x + 6.0, cy, lr.w - 16.0, 84.0)
+            let crs = vp.to_screen_rect(cr)
+            let fbk = floor_boss_kind(fl)
+            let accent = if fbk == E_ARCHER { gold } else if fbk == E_CULTIST { amber } else { crimson }
+            let border = if unlocked { accent } else { divider }
+            n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(crs, panel_bg))
+            n = blood2d.graphics.rect_outline_cmds(mut out, n, crs, vp.to_screen_scale(2.0), border)
+            let ibox = vp.to_screen_rect(blood2d.math.Rect.new(cr.x + 14.0, cr.y + 16.0, 52.0, 52.0))
+            n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(ibox, btn_bg))
+            n = blood2d.graphics.rect_outline_cmds(mut out, n, ibox, vp.to_screen_scale(1.5), border)
+            let ir = vp.to_screen_rect(blood2d.math.Rect.new(cr.x + 19.0, cr.y + 21.0, 42.0, 42.0))
+            if !unlocked {
+                n = draw_sprite_frame_rot(assets, mut out, n, FLOOR_ICONS_PATH, 3u32, ir, muted, border, 0.0)
+            } else if fbk == E_ARCHER {
+                n = draw_sprite_tag(assets, mut out, n, ARCHER_PATH, "draw", ir, s.anim_time, blood2d.math.Color.white(), gold, false, 0.0)
+            } else if fbk == E_CULTIST {
+                n = draw_sprite_tag(assets, mut out, n, CULTIST_PATH, "cast", ir, s.anim_time, blood2d.math.Color.white(), amber, false, 0.0)
+            } else {
+                n = draw_sprite_frame_rot(assets, mut out, n, FLOOR_ICONS_PATH, (fl - 1u32) % 3u32, ir, blood2d.math.Color.white(), border, 0.0)
+            }
+            if font.valid() {
+                let tx = cr.x + 78.0
+                let np = vp.virtual_to_screen(tx, cr.y + 13.0)
+                n = font.draw_u32(mut out, n, fl, np.x, np.y, b_scale * 0.72, if unlocked { accent } else { muted })
+                let tp = vp.virtual_to_screen(tx + (if fl >= 10u32 { 34.0 } else { 22.0 }), cr.y + 13.0)
+                n = font.draw(mut out, n, floor_name(fl), tp.x, tp.y, b_scale * 0.70, if unlocked { gold } else { muted })
+                let sp = vp.virtual_to_screen(tx, cr.y + 49.0)
+                n = font.draw(mut out, n, floor_boss_badge(fl), sp.x, sp.y, sm_scale * 0.68, if unlocked { accent } else { muted })
+                let bp = vp.virtual_to_screen(cr.x + 246.0, cr.y + 49.0)
+                if unlocked {
+                    n = font.draw(mut out, n, "BEST:", bp.x, bp.y, sm_scale * 0.68, muted)
+                    n = font.draw_u32(mut out, n, floor_best(s, fl), bp.x + vp.to_screen_scale(50.0), bp.y, sm_scale * 0.68, emerald)
+                } else {
+                    n = font.draw(mut out, n, "LOCKED", bp.x, bp.y, sm_scale * 0.68, muted)
+                }
+            }
+        }
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.clip_reset_cmd())
+
+        // Subtle scrollbar indicator along the right edge of the list
+        let track = vp.to_screen_rect(blood2d.math.Rect.new(lr.right() - 2.0, lr.y + 4.0, 4.0, lr.h - 8.0))
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(track, divider))
+        let max_sc = floors_max_scroll()
+        let total_h = MAX_FLOORS.to_f32() * 96.0 - 12.0
+        let thumb_h = (lr.h - 8.0) * (lr.h / total_h)
+        let frac = if max_sc > 0.0 { s.floors_scroll / max_sc } else { 0.0 }
+        let thumb_y = lr.y + 4.0 + frac * ((lr.h - 8.0) - thumb_h)
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(vp.to_screen_rect(blood2d.math.Rect.new(lr.right() - 2.0, thumb_y, 4.0, thumb_h)), crimson))
+
+        n = draw_btn(font, vp, mut out, n, back_btn(), "BACK", btn_bg, divider, slate, b_scale * 0.85)
+    } else if cur == SCENE_LEVEL_UP {
+        let ov = vp.to_screen_rect(blood2d.math.Rect.new(36.0, 224.0, 468.0, 448.0))
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(ov, panel_bg))
+        n = blood2d.graphics.rect_outline_cmds(mut out, n, ov, vp.to_screen_scale(2.2), gold)
+        if font.valid() {
+            let tp = vp.virtual_to_screen(VIRTUAL_W * 0.5, 256.0)
+            n = draw_centered_sdf(font, mut out, n, "LEVEL UP", tp.x, tp.y, t_scale * 0.85, gold)
+        }
+        for i in 0..3u32 {
+            let u = if i == 0u32 { s.card0 } else if i == 1u32 { s.card1 } else { s.card2 }
+            let cr = upg_card_btn(i)
+            let crs = vp.to_screen_rect(cr)
+            n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(crs, btn_bg))
+            n = blood2d.graphics.rect_outline_cmds(mut out, n, crs, vp.to_screen_scale(2.0), cyan)
+            let ibox = vp.to_screen_rect(blood2d.math.Rect.new(cr.x + 14.0, cr.y + 15.0, 52.0, 52.0))
+            n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(ibox, panel_bg))
+            n = blood2d.graphics.rect_outline_cmds(mut out, n, ibox, vp.to_screen_scale(1.5), cyan)
+            let ir = vp.to_screen_rect(blood2d.math.Rect.new(cr.x + 20.0, cr.y + 21.0, 40.0, 40.0))
+            n = draw_sprite_frame_rot(assets, mut out, n, ICONS_PATH, u.to_u32(), ir, blood2d.math.Color.white(), gold, 0.0)
+            if font.valid() {
+                let tp = vp.virtual_to_screen(cr.x + 82.0, cr.y + 26.0)
+                n = font.draw(mut out, n, upg_name(u), tp.x, tp.y, b_scale * 0.78, slate)
+            }
+        }
+    } else if cur == SCENE_PAUSED || cur == SCENE_CLEAR || cur == SCENE_GAME_OVER {
+        let ov = vp.to_screen_rect(blood2d.math.Rect.new(66.0, 320.0, 408.0, 316.0))
+        let border = if cur == SCENE_CLEAR { emerald } else if cur == SCENE_GAME_OVER { crimson } else { cyan }
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(ov, panel_bg))
+        n = blood2d.graphics.rect_outline_cmds(mut out, n, ov, vp.to_screen_scale(2.2), border)
+        let title = if cur == SCENE_CLEAR { "FLOOR CLEAR" } else if cur == SCENE_GAME_OVER { "FALLEN" } else { "PAUSED" }
+        let top_lbl = if cur == SCENE_CLEAR { "NEXT FLOOR" } else if cur == SCENE_GAME_OVER { "RETRY" } else { "RESUME" }
+        let bot_lbl = if cur == SCENE_PAUSED { "MENU" } else { "FLOORS" }
+        if font.valid() {
+            let tp = vp.virtual_to_screen(VIRTUAL_W * 0.5, 354.0)
+            n = draw_centered_sdf(font, mut out, n, title, tp.x, tp.y, t_scale * 0.78, border)
+            let sp = vp.virtual_to_screen(VIRTUAL_W * 0.5, 418.0)
+            n = draw_u32_centered_sdf(font, mut out, n, s.score, sp.x, sp.y, b_scale * 0.95, gold)
+        }
+        n = draw_btn(font, vp, mut out, n, modal_btn_top(), top_lbl, btn_bg, border, border, b_scale * 0.85)
+        n = draw_btn(font, vp, mut out, n, modal_btn_bot(), bot_lbl, btn_bg, divider, slate, b_scale * 0.85)
+    }
+
+    n = draw_speaker(vp, mut out, n, mute_btn(safe), s.audio.is_muted(), btn_bg, cyan, crimson, divider)
+    if s.hit_flash > 0.0 {
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.core.screen_fade_cmd(s.width, s.height, s.hit_flash * 0.55, crimson))
+    }
+    if s.transition.is_active() {
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.core.screen_fade_cmd(s.width, s.height, s.transition.alpha(), blood2d.math.Color.black()))
+    }
+    n.to_u32()
+}

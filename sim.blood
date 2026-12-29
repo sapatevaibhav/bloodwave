@@ -1,0 +1,1086 @@
+namespace bloodwave
+
+pub fn spawn_enemy(mut s: GameState, kind: u8, wx: f32, wy: f32) {
+    let scale_hp = s.floor.to_i32()
+    for i in 0..MAX_ENEMIES {
+        if s.enemies[i].alive != 0u8 { continue }
+        let hp: i16 = if kind == E_BOSS {
+            (180 + scale_hp * 120).to_i16()
+        } else if kind == E_SKEL {
+            (28 + scale_hp * 10).to_i16()
+        } else if kind == E_CULTIST {
+            (22 + scale_hp * 8).to_i16()
+        } else if kind == E_ARCHER {
+            (20 + scale_hp * 7).to_i16()
+        } else if kind == E_BAT {
+            (16 + scale_hp * 6).to_i16()
+        } else {
+            (20 + scale_hp * 7).to_i16()
+        }
+        let init_cd: u8 = if kind == E_CULTIST || kind == E_ARCHER { 18u8 } else { 0u8 }
+        s.enemies[i] = Enemy {
+            x: wx, y: wy, vx: 0.0, vy: 0.0,
+            hp, max_hp: hp, kind, alive: 1u8, flash: 0u8, timer: init_cd,
+        }
+        return
+    }
+}
+
+pub fn count_alive_enemies(s: GameState) -> u32 {
+    let c: u32 = 0u32
+    for i in 0..MAX_ENEMIES {
+        if s.enemies[i].alive != 0u8 { c += 1u32 }
+    }
+    c
+}
+
+pub fn is_spawn_clear(s: GameState, wx: f32, wy: f32) -> bool {
+    for i in 0..MAX_ENEMIES {
+        let e = s.enemies[i]
+        if e.alive == 0u8 { continue }
+        let dx = e.x - wx
+        let dy = e.y - wy
+        if dx * dx + dy * dy < 48.0 * 48.0 { return false }
+    }
+    true
+}
+
+pub fn spawn_part(mut s: GameState, wx: f32, wy: f32, vx: f32, vy: f32, life: f32, color_id: u8, size: u8) {
+    for i in 0..MAX_PARTS {
+        if s.parts[i].alive != 0u8 { continue }
+        s.parts[i] = Particle { x: wx, y: wy, vx, vy, life, color_id, size, alive: 1u8, pad: 0u8 }
+        return
+    }
+}
+
+pub fn burst(mut s: GameState, wx: f32, wy: f32, count: u32, color_id: u8, speed: f32) {
+    for _ in 0..count {
+        let ang = (next_u32(mut s) % 628u32).to_f32() * 0.01
+        let sp = speed * (0.45 + (next_u32(mut s) % 100u32).to_f32() * 0.008)
+        let sz: u8 = (3u32 + (next_u32(mut s) % 4u32)).to_u8()
+        spawn_part(mut s, wx, wy, fast_cos(ang) * sp, fast_sin(ang) * sp, 0.25 + (next_u32(mut s) % 30u32).to_f32() * 0.01, color_id, sz)
+    }
+}
+
+pub fn spawn_gem(mut s: GameState, wx: f32, wy: f32, val: u16) {
+    for i in 0..MAX_GEMS {
+        if s.gems[i].alive != 0u8 { continue }
+        s.gems[i] = Gem { x: wx, y: wy, val, alive: 1u8, pad: 0u8 }
+        return
+    }
+}
+
+pub fn spawn_bullet(mut s: GameState, wx: f32, wy: f32, vx: f32, vy: f32, dmg: i16, from_enemy: u8) {
+    for i in 0..MAX_BULLETS {
+        if s.bullets[i].alive != 0u8 { continue }
+        s.bullets[i] = Bullet { x: wx, y: wy, vx, vy, dmg, from_enemy, alive: 1u8 }
+        return
+    }
+}
+
+pub fn clear_entities(mut s: GameState) {
+    for i in 0..MAX_ENEMIES { s.enemies[i] = Enemy {} }
+    for i in 0..MAX_BULLETS { s.bullets[i] = Bullet {} }
+    for i in 0..MAX_GEMS { s.gems[i] = Gem {} }
+    for i in 0..MAX_PARTS { s.parts[i] = Particle {} }
+}
+
+// --- Persistence (10 floors) ---
+pub fn floor_best(s: GameState, f: u32) -> u32 {
+    let idx = if f < 1u32 { 0 } else if f > MAX_FLOORS { (MAX_FLOORS - 1u32).to_u64() } else { (f - 1u32).to_u64() }
+    s.best_scores[idx]
+}
+
+pub fn sync_save_fields(mut s: GameState) {
+    let _ = s.save.set_i32("unlocked_floor", s.unlocked_floor.to_i32())
+    for i in 0..MAX_FLOORS {
+        let fl = i + 1u32
+        let _ = s.save.set_i32(floor_save_key(fl), s.best_scores[i.to_u64()].to_i32())
+    }
+    let _ = s.save.set_i32("muted", s.audio.muted.to_i32())
+}
+
+pub fn apply_loaded_save(mut s: GameState) {
+    let uf = s.save.get_i32("unlocked_floor", 1)
+    s.unlocked_floor = if uf < 1 { 1u32 } else if uf > MAX_FLOORS.to_i32() { MAX_FLOORS } else { uf.to_u32() }
+    for i in 0..MAX_FLOORS {
+        let fl = i + 1u32
+        let b = s.save.get_i32(floor_save_key(fl), 0)
+        s.best_scores[i.to_u64()] = if b > 0 { b.to_u32() } else { 0u32 }
+    }
+    s.audio.muted = if s.save.get_i32("muted", 0) != 0 { 1u32 } else { 0u32 }
+}
+
+pub fn record_best(mut s: GameState) {
+    let cur = floor_best(s, s.floor)
+    if s.score > cur {
+        let idx = (s.floor - 1u32).to_u64()
+        if idx < MAX_FLOORS.to_u64() {
+            s.best_scores[idx] = s.score
+        }
+        sync_save_fields(mut s)
+    }
+}
+
+/// Level-gated enemy roster:
+/// F1: Melee only (Slime, Bat, Skeleton)
+/// F2: Melee + Archer
+/// F3+: Melee + Archer + Wizard (Mage)
+pub fn pick_enemy_kind(floor: u32, roll: u32) -> u8 {
+    if floor <= 1u32 {
+        let r = roll % 3u32
+        if r == 0u32 { E_SLIME }
+        else if r == 1u32 { E_BAT }
+        else { E_SKEL }
+    } else if floor == 2u32 {
+        let r = roll % 4u32
+        if r == 0u32 { E_SLIME }
+        else if r == 1u32 { E_BAT }
+        else if r == 2u32 { E_SKEL }
+        else { E_ARCHER }
+    } else {
+        let r = roll % 5u32
+        if r == 0u32 { E_SLIME }
+        else if r == 1u32 { E_BAT }
+        else if r == 2u32 { E_SKEL }
+        else if r == 3u32 { E_ARCHER }
+        else { E_CULTIST }
+    }
+}
+
+pub fn load_floor(mut s: GameState, floor_num: u32) {
+    s.floor = if floor_num < 1u32 { 1u32 } else if floor_num > MAX_FLOORS { MAX_FLOORS } else { floor_num }
+    let dim = floor_dim(s.floor)
+    s.map_w = dim
+    s.map_h = dim
+    clear_entities(mut s)
+    for i in 0..MAX_MAP_CELLS {
+        s.map[i] = T_WALL
+        s.fog[i] = 0u8
+    }
+
+    let bx: f32 = 400.0
+    let by: f32 = 200.0
+    for r in 0..s.map_h {
+        let row = map_row(s.floor, r)
+        for c in 0..s.map_w {
+            let ch = row[c.to_u64()]
+            let idx = (r * s.map_w + c).to_u64()
+            let wx = c.to_f32() * TILE_SZ + TILE_SZ * 0.5
+            let wy = r.to_f32() * TILE_SZ + TILE_SZ * 0.5
+            if ch == 35u8 { s.map[idx] = T_WALL }
+            else if ch == 83u8 { s.map[idx] = T_SPAWN; s.px = wx; s.py = wy }
+            else if ch == 66u8 { s.map[idx] = T_BOSS; bx = wx; by = wy; s.key_x = wx; s.key_y = wy }
+            else if ch == 69u8 { s.map[idx] = T_EXIT; s.exit_x = wx; s.exit_y = wy }
+            else { s.map[idx] = T_FLOOR }
+        }
+    }
+
+    s.score = 0u32
+    s.kills = 0u32
+    s.elapsed = 0.0
+    s.key_state = 0u8
+    s.boss_alive = 1u8
+    s.move_dir = DIR_SIDE
+    s.hp = 100
+    s.max_hp = 100
+    s.xp = 0u32
+    s.xp_next = 5u32
+    s.level = 1u32
+    s.invuln = 0.5
+    s.hit_flash = 0.0
+    s.attack_anim = 0.0
+    s.cast_flash = 0.0
+    s.fire_cd = 0.3
+    s.fire_rate = 0.78
+    s.multishot = 1u8
+    s.blade_count = 1u8
+    s.dmg_bonus = 0
+    s.move_speed = 245.0
+    s.magnet_r = 95.0
+    s.dash_cd = 0.0
+    s.dash_time = 0.0
+    s.spawn_timer = 1.8
+    s.boss_shot_cd = 2.0
+    s.joy_ptr = -1
+    s.joy_dx = 0.0
+    s.joy_dy = 0.0
+
+    spawn_enemy(mut s, E_BOSS, bx, by)
+
+    // Guarantee 3 level-gated starter enemies in/around the starting chamber.
+    let near_placed: u32 = 0u32
+    for _ in 0..140u32 {
+        if near_placed >= 3u32 { break }
+        let rx = (1u32 + next_u32(mut s) % (s.map_w - 2u32)).to_i32()
+        let ry = (1u32 + next_u32(mut s) % (s.map_h - 2u32)).to_i32()
+        if tile_at(s, rx, ry) != T_FLOOR { continue }
+        let wx = rx.to_f32() * TILE_SZ + TILE_SZ * 0.5
+        let wy = ry.to_f32() * TILE_SZ + TILE_SZ * 0.5
+        let dx = wx - s.px
+        let dy = wy - s.py
+        let d2 = dx * dx + dy * dy
+        if d2 < 115.0 * 115.0 || d2 > 230.0 * 230.0 || !is_spawn_clear(s, wx, wy) { continue }
+        let kind: u8 = if near_placed == 0u32 {
+            if s.floor <= 1u32 { E_SKEL }
+            else if s.floor == 2u32 { E_ARCHER }
+            else { E_CULTIST }
+        } else if near_placed == 1u32 {
+            E_SLIME
+        } else {
+            E_BAT
+        }
+        spawn_enemy(mut s, kind, wx, wy)
+        near_placed += 1u32
+    }
+
+    // Randomly scatter the rest across the whole maze (scaled for larger 21x21/23x23 floors).
+    let raw_target = 8u32 + s.floor * 2u32
+    let target_enemies = if raw_target > 22u32 { 22u32 } else { raw_target }
+    for _ in 0..320u32 {
+        if count_alive_enemies(s) >= target_enemies { break }
+        let rx = (1u32 + next_u32(mut s) % (s.map_w - 2u32)).to_i32()
+        let ry = (1u32 + next_u32(mut s) % (s.map_h - 2u32)).to_i32()
+        if tile_at(s, rx, ry) != T_FLOOR { continue }
+        let wx = rx.to_f32() * TILE_SZ + TILE_SZ * 0.5
+        let wy = ry.to_f32() * TILE_SZ + TILE_SZ * 0.5
+        let dx = wx - s.px
+        let dy = wy - s.py
+        if dx * dx + dy * dy < 235.0 * 235.0 || !is_spawn_clear(s, wx, wy) { continue }
+        spawn_enemy(mut s, pick_enemy_kind(s.floor, next_u32(mut s)), wx, wy)
+    }
+
+    reveal_fog(mut s, s.px, s.py)
+    s.camera = blood2d.math.Camera2D.new(s.px, s.py, 1.0)
+    s.audio.set_music_volume(0.55)
+}
+
+pub fn apply_scene_swap(mut s: GameState, target: u32) {
+    if target == SCENE_PLAYING {
+        load_floor(mut s, s.floor)
+        s.scenes.clear()
+        let _ = s.scenes.push(SCENE_MENU)
+        let _ = s.scenes.push(SCENE_PLAYING)
+    } else if target == SCENE_FLOORS {
+        clear_entities(mut s)
+        s.hit_flash = 0.0
+        s.floors_drag_ptr = -1
+        s.floors_drag_moved = 0u8
+        let target_scroll = (s.unlocked_floor.to_f32() - 2.0) * 96.0
+        s.floors_scroll = blood2d.math.clamp_f32(target_scroll, 0.0, floors_max_scroll())
+        s.scenes.clear()
+        let _ = s.scenes.push(SCENE_MENU)
+        let _ = s.scenes.push(SCENE_FLOORS)
+        s.audio.set_music_volume(0.38)
+    } else if target == SCENE_MENU {
+        clear_entities(mut s)
+        s.hit_flash = 0.0
+        s.scenes.clear()
+        let _ = s.scenes.push(SCENE_MENU)
+        s.audio.set_music_volume(0.34)
+    } else {
+        s.scenes.replace(target)
+    }
+}
+
+pub fn request_scene(mut s: GameState, target: u32) {
+    if !s.transition.is_active() {
+        s.transition.start_fade(target, 0.30)
+        s.audio.play_sfx(blood2d.audio.SFX_TAP)
+    }
+}
+
+/// True distinct shuffle across all 7 upgrades so Healing & Damage are never starved!
+/// - Move Speed is favored (~75%) while below 325.0.
+/// - Healing is guaranteed when HP < 75% (and stays in the uniform pool even at full HP).
+pub fn roll_upgrades(mut s: GameState) {
+    let pool: [u8; 7] = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    for i in 0..6u64 {
+        let j = i + (next_u32(mut s).to_u64() % (7u64 - i))
+        let tmp = pool[i]
+        pool[i] = pool[j]
+        pool[j] = tmp
+    }
+    let a = pool[0]
+    let b = pool[1]
+    let c = pool[2]
+
+    // Promote Move Speed into slot 0 when still below cap (~75% chance).
+    if s.move_speed < 325.0 && (next_u32(mut s) % 100u32) < 75u32 {
+        if b == UPG_SPEED { b = a; a = UPG_SPEED }
+        else if c == UPG_SPEED { c = a; a = UPG_SPEED }
+        else if a != UPG_SPEED { a = UPG_SPEED }
+    }
+
+    // Guarantee Healing appears whenever injured below 75% HP (never overwrite pinned speed).
+    if s.hp * 4 < s.max_hp * 3 && a != UPG_HEAL && b != UPG_HEAL && c != UPG_HEAL {
+        if a != UPG_SPEED { a = UPG_HEAL }
+        else { b = UPG_HEAL }
+    }
+
+    s.card0 = a; s.card1 = b; s.card2 = c
+}
+
+pub fn apply_upgrade(mut s: GameState, upg: u8) {
+    if upg == UPG_MULTISHOT {
+        if s.multishot < 5u8 { s.multishot += 1u8 } else { s.dmg_bonus += 8 }
+    } else if upg == UPG_BLADES {
+        if s.blade_count < 6u8 { s.blade_count += 1u8 } else { s.dmg_bonus += 8 }
+    } else if upg == UPG_HASTE {
+        s.fire_rate = blood2d.math.max_f32(0.28, s.fire_rate * 0.80)
+    } else if upg == UPG_DAMAGE {
+        s.dmg_bonus += 10
+    } else if upg == UPG_HEAL {
+        s.max_hp += 25; s.hp = s.max_hp
+    } else if upg == UPG_SPEED {
+        s.move_speed = blood2d.math.min_f32(330.0, s.move_speed + 26.0)
+    } else {
+        s.magnet_r = blood2d.math.min_f32(220.0, s.magnet_r + 36.0)
+    }
+    s.audio.play_sfx(blood2d.audio.SFX_SCORE)
+}
+
+pub fn sim_init(mut s: GameState, width: u32, height: u32) -> i32 {
+    if width == 0 || height == 0 { return -1 }
+    let w = width.to_f32()
+    let h = height.to_f32()
+    let vp = blood2d.math.Viewport.new(w, h, VIRTUAL_W, VIRTUAL_H, .Contain).with_safe_insets(s.safe)
+    if s.initialized == 0u32 {
+        s = GameState {
+            initialized: 1u32, width: w, height: h,
+            scenes: blood2d.scene.SceneStack.with_root(SCENE_MENU),
+            save: blood2d.core.SaveStore.with_version(SAVE_VERSION),
+            safe: s.safe, viewport: vp,
+            camera: blood2d.math.Camera2D.new(476.0, 476.0, 1.0),
+        }
+        s.audio.set_music_volume(0.34)
+        s.audio.set_sfx_volume(0.95)
+        s.audio.play_music(MUSIC_SLOT, true)
+    } else {
+        s.width = w; s.height = h; s.viewport = vp
+    }
+    0
+}
+
+pub fn damage_player(mut s: GameState, amt: i32) {
+    if s.invuln > 0.0 || s.dash_time > 0.0 { return }
+    s.hp -= amt
+    s.invuln = 0.65
+    s.hit_flash = 0.24
+    s.camera.shake(9.0, 0.20)
+    s.audio.play_sfx(blood2d.audio.SFX_HIT)
+    burst(mut s, s.px, s.py - 14.0, 10u32, 1u8, 130.0)
+    if s.hp <= 0 {
+        s.hp = 0
+        record_best(mut s)
+        sync_save_fields(mut s)
+        s.audio.set_music_volume(0.24)
+        s.scenes.replace(SCENE_GAME_OVER)
+    }
+}
+
+priv fn enemy_xp_drop(kind: u8, floor: u32) -> u16 {
+    if kind == E_BOSS {
+        if floor == 10u32 { 20u16 }
+        else if floor == 5u32 { 14u16 }
+        else if floor >= 6u32 { 12u16 }
+        else { 10u16 }
+    } else if kind == E_CULTIST {
+        5u16
+    } else if kind == E_ARCHER {
+        4u16
+    } else if kind == E_SKEL {
+        3u16
+    } else if kind == E_BAT {
+        2u16
+    } else {
+        1u16
+    }
+}
+
+priv fn enemy_score_value(kind: u8, floor: u32) -> u32 {
+    if kind == E_BOSS {
+        if floor == 10u32 { 1500u32 }
+        else if floor == 5u32 { 900u32 }
+        else { 500u32 }
+    } else if kind == E_CULTIST {
+        80u32
+    } else if kind == E_ARCHER {
+        60u32
+    } else if kind == E_SKEL {
+        45u32
+    } else if kind == E_BAT {
+        30u32
+    } else {
+        20u32
+    }
+}
+
+pub fn damage_enemy(mut s: GameState, idx: u64, dmg: i16) {
+    let e = s.enemies[idx]
+    if e.alive == 0u8 { return }
+    e.hp -= dmg
+    e.flash = 6u8
+    if e.hp <= 0 {
+        e.alive = 0u8
+        s.kills += 1u32
+        s.score += enemy_score_value(e.kind, s.floor)
+        s.audio.play_sfx(blood2d.audio.SFX_HIT)
+        let c_id: u8 = if e.kind == E_BOSS { 2u8 } else if e.kind == E_SLIME || e.kind == E_ARCHER { 3u8 } else { 4u8 }
+        burst(mut s, e.x, e.y, if e.kind == E_BOSS { 24u32 } else { 8u32 }, c_id, if e.kind == E_BOSS { 210.0 } else { 120.0 })
+        let xp_val = enemy_xp_drop(e.kind, s.floor)
+        if e.kind == E_BOSS {
+            s.boss_alive = 0u8
+            s.key_state = 1u8
+            s.key_x = e.x; s.key_y = e.y
+            s.camera.shake(14.0, 0.35)
+            s.audio.play_sfx(blood2d.audio.SFX_TAP)
+            let half = (xp_val / 2u16)
+            spawn_gem(mut s, e.x + 18.0, e.y, half)
+            spawn_gem(mut s, e.x - 18.0, e.y, xp_val - half)
+        } else {
+            spawn_gem(mut s, e.x, e.y, xp_val)
+        }
+        record_best(mut s)
+    }
+    s.enemies[idx] = e
+}
+
+priv fn auto_fire(mut s: GameState) {
+    // Anchor LOS/shot origin inside a walkable tile even when the hero's head overlaps a top wall!
+    let fire_y = if is_solid(s, s.px, s.py - 14.0, 4.0) { s.py - 4.0 } else { s.py - 14.0 }
+    // Balanced 230px range (~4.1 tiles) — strictly shorter than enemy aggro (245-285px) so nothing gets sniped asleep.
+    let best_d2: f32 = 230.0 * 230.0
+    let tx: f32 = 0.0
+    let ty: f32 = 0.0
+    let found = false
+    for i in 0..MAX_ENEMIES {
+        let e = s.enemies[i]
+        if e.alive == 0u8 { continue }
+        let dx = e.x - s.px
+        let dy = e.y - fire_y
+        let d2 = dx * dx + dy * dy
+        if d2 < best_d2 && has_bullet_path(s, s.px, fire_y, e.x, e.y, 4.0) {
+            best_d2 = d2; tx = e.x; ty = e.y; found = true
+        }
+    }
+    if !found { return }
+    let d = fast_sqrt(best_d2)
+    if d < 1.0 { return }
+    let base_vx = (tx - s.px) / d
+    let base_vy = (ty - fire_y) / d
+    // Immediately snap facing toward the target (zero firing delay!).
+    if base_vx < -0.12 { s.facing_left = 1u8 } else if base_vx > 0.12 { s.facing_left = 0u8 }
+    if s.moving == 0u8 || blood2d.math.abs_f32(base_vx) > blood2d.math.abs_f32(base_vy) {
+        s.move_dir = DIR_SIDE
+    } else if blood2d.math.abs_f32(base_vy) > 0.25 {
+        s.move_dir = if base_vy < 0.0 { DIR_UP } else { DIR_DOWN }
+    }
+    let count = s.multishot.to_i32()
+    let spread_step: f32 = 0.16
+    let dmg: i16 = (16 + s.dmg_bonus.to_i32()).to_i16()
+    for k in 0..count {
+        let off = (k.to_f32() - (count.to_f32() - 1.0) * 0.5) * spread_step
+        let co = fast_cos(off)
+        let si = fast_sin(off)
+        let sx = s.px + base_vx * 10.0
+        let sy = fire_y + base_vy * 10.0
+        if is_solid(s, sx, sy, 3.0) { sx = s.px; sy = fire_y }
+        spawn_bullet(mut s, sx, sy, (base_vx * co - base_vy * si) * 620.0, (base_vx * si + base_vy * co) * 620.0, dmg, B_PLAYER)
+    }
+    // Crisp crimson blood-casting pulse & spark burst (NOT sword slash!)
+    s.cast_flash = 0.16
+    burst(mut s, s.px + base_vx * 14.0, fire_y + base_vy * 14.0, 4u32, 1u8, 85.0)
+    s.audio.play_sfx(blood2d.audio.SFX_BOUNCE)
+}
+
+pub fn sim_update(mut s: GameState, delta_seconds: f32) {
+    if s.initialized == 0u32 || s.paused != 0u32 { return }
+    let dt = blood2d.core.clamp_dt(delta_seconds, blood2d.core.DEFAULT_MAX_DT)
+    if dt <= 0.0 { return }
+
+    s.anim_time += dt
+    s.tick_count += 1u32
+    if s.hit_flash > 0.0 { s.hit_flash = blood2d.math.max_f32(0.0, s.hit_flash - dt) }
+    if s.attack_anim > 0.0 { s.attack_anim = blood2d.math.max_f32(0.0, s.attack_anim - dt) }
+    if s.cast_flash > 0.0 { s.cast_flash = blood2d.math.max_f32(0.0, s.cast_flash - dt) }
+    s.camera.step_shake(dt, s.tick_count)
+
+    if s.transition.step(dt) {
+        apply_scene_swap(mut s, s.transition.target_scene)
+    }
+    if s.scenes.top() != SCENE_PLAYING { return }
+
+    s.elapsed += dt
+    if s.invuln > 0.0 { s.invuln = blood2d.math.max_f32(0.0, s.invuln - dt) }
+    if s.dash_cd > 0.0 { s.dash_cd = blood2d.math.max_f32(0.0, s.dash_cd - dt) }
+
+    // Movement + directional animation tag selection
+    let mvx: f32 = 0.0
+    let mvy: f32 = 0.0
+    if s.dash_time > 0.0 {
+        s.dash_time = blood2d.math.max_f32(0.0, s.dash_time - dt)
+        mvx = s.dash_dx * 540.0 * dt
+        mvy = s.dash_dy * 540.0 * dt
+        spawn_part(mut s, s.px, s.py - 10.0, 0.0, 0.0, 0.16, 0u8, 6u8)
+    } else if s.joy_ptr >= 0 {
+        mvx = s.joy_dx * s.move_speed * dt
+        mvy = s.joy_dy * s.move_speed * dt
+    }
+    let moved = move_with_slide(s, s.px, s.py, mvx, mvy, 8.0)
+    s.px = moved.x; s.py = moved.y
+    let ax = blood2d.math.abs_f32(mvx)
+    let ay = blood2d.math.abs_f32(mvy)
+    s.moving = if ax + ay > 0.1 { 1u8 } else { 0u8 }
+    if s.moving != 0u8 && s.cast_flash <= 0.0 {
+        if ay > ax * 1.15 {
+            s.move_dir = if mvy < 0.0 { DIR_UP } else { DIR_DOWN }
+        } else {
+            s.move_dir = DIR_SIDE
+            if mvx < -0.1 { s.facing_left = 1u8 } else if mvx > 0.1 { s.facing_left = 0u8 }
+        }
+    }
+    reveal_fog(mut s, s.px, s.py)
+
+    s.camera.x = blood2d.math.lerp_f32(s.camera.x, s.px, blood2d.math.min_f32(1.0, dt * 8.0))
+    s.camera.y = blood2d.math.lerp_f32(s.camera.y, s.py, blood2d.math.min_f32(1.0, dt * 8.0))
+
+    // Rhythmic ranged blood-bolt casting
+    s.fire_cd -= dt
+    if s.fire_cd <= 0.0 {
+        auto_fire(mut s)
+        s.fire_cd = s.fire_rate
+    }
+
+    // Melee blade swipe ONLY when an enemy gets too close (with LOS!)
+    if s.attack_anim <= 0.0 {
+        let melee_r2: f32 = 58.0 * 58.0
+        for ei in 0..MAX_ENEMIES {
+            let e = s.enemies[ei]
+            if e.alive == 0u8 { continue }
+            let dx = e.x - s.px
+            let dy = e.y - s.py
+            if dx * dx + dy * dy < melee_r2 && has_los(s, s.px, s.py, e.x, e.y) {
+                s.facing_left = if dx < 0.0 { 1u8 } else { 0u8 }
+                s.attack_anim = 0.28
+                damage_enemy(mut s, ei, (20 + s.dmg_bonus.to_i32()).to_i16())
+                let d = fast_sqrt(dx * dx + dy * dy)
+                if d > 1.0 && s.enemies[ei].alive != 0u8 {
+                    let kb = move_with_slide(s, s.enemies[ei].x, s.enemies[ei].y, (dx / d) * 18.0, (dy / d) * 18.0, if e.kind == E_BOSS { 15.0 } else { 10.0 })
+                    s.enemies[ei].x = kb.x; s.enemies[ei].y = kb.y
+                }
+                break
+            }
+        }
+    }
+
+    // Orbiting spinning Blood Blades collision
+    s.blade_angle += dt * 3.8
+    let bcount = s.blade_count.to_u32()
+    let blade_dmg: i16 = (12 + s.dmg_bonus.to_i32() / 2).to_i16()
+    for bi in 0..bcount {
+        let ang = s.blade_angle + bi.to_f32() * (6.2831853 / bcount.to_f32())
+        let bx = s.px + fast_cos(ang) * 44.0
+        let by = (s.py - 12.0) + fast_sin(ang) * 44.0
+        if (s.tick_count % 6u32) == 0u32 {
+            for ei in 0..MAX_ENEMIES {
+                let e = s.enemies[ei]
+                if e.alive == 0u8 { continue }
+                let er: f32 = if e.kind == E_BOSS { 28.0 } else { 18.0 }
+                let dx = e.x - bx
+                let dy = e.y - by
+                if dx * dx + dy * dy < er * er && has_los(s, s.px, s.py, e.x, e.y) {
+                    damage_enemy(mut s, ei, blade_dmg)
+                }
+            }
+        }
+    }
+
+    // Key pickup & Exit Door clear
+    if s.key_state == 1u8 {
+        let kdx = s.px - s.key_x
+        let kdy = s.py - s.key_y
+        if kdx * kdx + kdy * kdy < 28.0 * 28.0 {
+            s.key_state = 2u8
+            s.score += 150u32
+            s.audio.play_sfx(blood2d.audio.SFX_TAP)
+            burst(mut s, s.key_x, s.key_y, 16u32, 2u8, 160.0)
+        }
+    } else if s.key_state == 2u8 {
+        let edx = s.px - s.exit_x
+        let edy = s.py - s.exit_y
+        if edx * edx + edy * edy < 32.0 * 32.0 {
+            s.score += 400u32 * s.floor
+            if s.floor >= s.unlocked_floor && s.unlocked_floor < MAX_FLOORS {
+                s.unlocked_floor = s.floor + 1u32
+            }
+            record_best(mut s)
+            sync_save_fields(mut s)
+            s.audio.play_sfx(blood2d.audio.SFX_TAP)
+            s.audio.set_music_volume(0.30)
+            s.scenes.replace(SCENE_CLEAR)
+            return
+        }
+    }
+
+    // Strict spawn cap & tile spacing (scaled for larger floors 5-10!)
+    s.spawn_timer -= dt
+    let raw_max: u32 = 10u32 + s.floor * 2u32
+    let max_alive: u32 = if raw_max > 28u32 { 28u32 } else { raw_max }
+    if s.spawn_timer <= 0.0 {
+        s.spawn_timer = blood2d.math.max_f32(1.7, 3.1 - s.floor.to_f32() * 0.14)
+        if count_alive_enemies(s) < max_alive {
+            let rx = (1u32 + next_u32(mut s) % (s.map_w - 2u32)).to_i32()
+            let ry = (1u32 + next_u32(mut s) % (s.map_h - 2u32)).to_i32()
+            if tile_at(s, rx, ry) == T_FLOOR {
+                let wx = rx.to_f32() * TILE_SZ + TILE_SZ * 0.5
+                let wy = ry.to_f32() * TILE_SZ + TILE_SZ * 0.5
+                let dx = wx - s.px
+                let dy = wy - s.py
+                if dx * dx + dy * dy > 190.0 * 190.0 && is_spawn_clear(s, wx, wy) {
+                    spawn_enemy(mut s, pick_enemy_kind(s.floor, next_u32(mut s)), wx, wy)
+                }
+            }
+        }
+    }
+
+    // Update bullets
+    for i in 0..MAX_BULLETS {
+        let b = s.bullets[i]
+        if b.alive == 0u8 { continue }
+        b.x += b.vx * dt
+        b.y += b.vy * dt
+        if is_solid(s, b.x, b.y, 3.0) {
+            burst(mut s, b.x, b.y, 3u32, if b.from_enemy == B_ORB { 4u8 } else if b.from_enemy == B_PLAYER { 1u8 } else { 2u8 }, 60.0)
+            s.bullets[i].alive = 0u8
+            continue
+        }
+        if b.from_enemy != B_PLAYER {
+            let dx = b.x - s.px
+            let dy = b.y - (s.py - 12.0)
+            if dx * dx + dy * dy < 15.0 * 15.0 {
+                s.bullets[i].alive = 0u8
+                damage_player(mut s, b.dmg.to_i32())
+                if s.scenes.top() != SCENE_PLAYING { return }
+                continue
+            }
+        } else {
+            let hit = false
+            for ei in 0..MAX_ENEMIES {
+                let e = s.enemies[ei]
+                if e.alive == 0u8 { continue }
+                let er: f32 = if e.kind == E_BOSS { 26.0 } else { 17.0 }
+                let dx = b.x - e.x
+                let dy = b.y - e.y
+                if dx * dx + dy * dy < er * er {
+                    damage_enemy(mut s, ei, b.dmg)
+                    s.bullets[i].alive = 0u8
+                    hit = true
+                    break
+                }
+            }
+            if hit { continue }
+        }
+        s.bullets[i] = b
+    }
+
+    // Compute exact BFS distance map from player tile once per frame (O(map_w * map_h))
+    let bfs_dist: [i16; 529] = [-1; 529]
+    fill_bfs_dist(s, (s.px / TILE_SZ).to_i32(), ((s.py - 8.0) / TILE_SZ).to_i32(), mut bfs_dist[..])
+
+    // Update enemies (level-gated roster + BFS-pathfinding Wizard + F5 Archer Boss + F10 Mage Boss + aimed Warden!)
+    let bkind = floor_boss_kind(s.floor)
+    s.boss_shot_cd -= dt
+    // Guaranteed walkable target height for enemy sightlines (never buried inside a top wall).
+    let target_y = if is_solid(s, s.px, s.py - 12.0, 4.0) { s.py - 4.0 } else { s.py - 12.0 }
+    for i in 0..MAX_ENEMIES {
+        let e = s.enemies[i]
+        if e.alive == 0u8 { continue }
+        if e.flash > 0u8 { e.flash -= 1u8 }
+        if e.timer > 0u8 && (s.tick_count % 3u32) == 0u32 { e.timer -= 1u8 }
+        let dx = s.px - e.x
+        let dy = target_y - e.y
+        let d2 = dx * dx + dy * dy
+        let is_boss = e.kind == E_BOSS
+        let is_wiz_boss = is_boss && bkind == E_CULTIST
+        let is_arch_boss = is_boss && bkind == E_ARCHER
+        let is_wiz = e.kind == E_CULTIST || is_wiz_boss
+        // All aggro ranges exceed hero auto-fire range (230px) so enemies cannot be sniped while asleep!
+        let aggro_r: f32 = if is_wiz_boss {
+            TILE_SZ * 8.0
+        } else if is_arch_boss {
+            TILE_SZ * 6.5
+        } else if is_boss {
+            285.0
+        } else if is_wiz {
+            TILE_SZ * 5.0
+        } else if e.kind == E_ARCHER {
+            275.0
+        } else {
+            245.0
+        }
+        // Exact swept-AABB clearance matches bullet collision (`is_solid(..., 3.0)`) so neither side loops into corners!
+        let clear_shot = has_bullet_path(s, e.x, e.y, s.px, target_y, 4.0)
+        let clear_los = has_los(s, e.x, e.y, s.px, target_y)
+        // Wizards (5t), Mage Boss (8t), and Archer Boss sense player in range and path around walls via BFS!
+        let see_player = d2 < aggro_r * aggro_r && d2 > 4.0 && (is_wiz || is_arch_boss || clear_los)
+        if see_player {
+            let d = fast_sqrt(d2)
+            let ux = dx / d
+            let uy = dy / d
+            if is_wiz_boss {
+                // Floor 10 Giant Mage Boss: 8-tile range, BFS pathfinding, triple leading amber bolts + nova!
+                let sp: f32 = 82.0
+                if !clear_shot {
+                    let pdir = bfs_next_dir(s, bfs_dist[..], e.x, e.y, 16)
+                    if blood2d.math.abs_f32(pdir.x) + blood2d.math.abs_f32(pdir.y) > 0.01 {
+                        let em = move_with_slide(s, e.x, e.y, pdir.x * sp * dt, pdir.y * sp * dt, 14.0)
+                        e.x = em.x; e.y = em.y
+                    }
+                } else {
+                    let mv_sign: f32 = if d < 120.0 { -0.8 } else if d > 250.0 { 1.0 } else { 0.0 }
+                    if mv_sign != 0.0 {
+                        let em = move_with_slide(s, e.x, e.y, ux * sp * mv_sign * dt, uy * sp * mv_sign * dt, 14.0)
+                        e.x = em.x; e.y = em.y
+                    }
+                    if e.timer == 0u8 {
+                        let lead_t = blood2d.math.min_f32(0.35, d / 350.0)
+                        let px_l = s.px + s.joy_dx * s.move_speed * lead_t
+                        let py_l = target_y + s.joy_dy * s.move_speed * lead_t
+                        let lead_ok = has_bullet_path(s, e.x, e.y, px_l, py_l, 4.0)
+                        let aim_x = if lead_ok { px_l } else { s.px }
+                        let aim_y = if lead_ok { py_l } else { target_y }
+                        let ldx = aim_x - e.x
+                        let ldy = aim_y - e.y
+                        let ld = fast_sqrt(ldx * ldx + ldy * ldy)
+                        if ld > 1.0 {
+                            let bux = ldx / ld
+                            let buy = ldy / ld
+                            for k in 0..3 {
+                                let off = (k.to_f32() - 1.0) * 0.22
+                                let co = fast_cos(off)
+                                let si = fast_sin(off)
+                                spawn_bullet(mut s, e.x, e.y, (bux * co - buy * si) * 350.0, (bux * si + buy * co) * 350.0, 20, B_ORB)
+                            }
+                        }
+                        e.timer = 28u8
+                    }
+                    if s.boss_shot_cd <= 0.0 {
+                        for k in 0..5 {
+                            let off = (k.to_f32() - 2.0) * 0.16
+                            let co = fast_cos(off)
+                            let si = fast_sin(off)
+                            spawn_bullet(mut s, e.x, e.y, (ux * co - uy * si) * 290.0, (ux * si + uy * co) * 290.0, 18, B_ORB)
+                        }
+                        s.boss_shot_cd = 3.0
+                    }
+                }
+            } else if is_arch_boss {
+                // Floor 5 Giant Archer Boss: enlarged sniper kiting with 3-arrow fanned volleys!
+                let sp: f32 = 86.0
+                if !clear_shot {
+                    let pdir = bfs_next_dir(s, bfs_dist[..], e.x, e.y, 12)
+                    if blood2d.math.abs_f32(pdir.x) + blood2d.math.abs_f32(pdir.y) > 0.01 {
+                        let em = move_with_slide(s, e.x, e.y, pdir.x * sp * dt, pdir.y * sp * dt, 14.0)
+                        e.x = em.x; e.y = em.y
+                    }
+                } else {
+                    let mv_sign: f32 = if d < 125.0 { -0.9 } else if d > 230.0 { 1.0 } else { 0.0 }
+                    if mv_sign != 0.0 {
+                        let em = move_with_slide(s, e.x, e.y, ux * sp * mv_sign * dt, uy * sp * mv_sign * dt, 14.0)
+                        e.x = em.x; e.y = em.y
+                    }
+                    if e.timer == 0u8 {
+                        for k in 0..3 {
+                            let off = (k.to_f32() - 1.0) * 0.18
+                            let co = fast_cos(off)
+                            let si = fast_sin(off)
+                            spawn_bullet(mut s, e.x, e.y, (ux * co - uy * si) * 320.0, (ux * si + uy * co) * 320.0, 15, B_ARROW)
+                        }
+                        e.timer = 26u8
+                    }
+                    if s.boss_shot_cd <= 0.0 {
+                        for k in 0..5 {
+                            let off = (k.to_f32() - 2.0) * 0.15
+                            let co = fast_cos(off)
+                            let si = fast_sin(off)
+                            spawn_bullet(mut s, e.x, e.y, (ux * co - uy * si) * 340.0, (ux * si + uy * co) * 340.0, 16, B_ARROW)
+                        }
+                        s.boss_shot_cd = 2.8
+                    }
+                }
+            } else if is_wiz {
+                let sp: f32 = 76.0
+                if !clear_shot {
+                    // Reposition via BFS until a clean wide shot opens (no firing into walls in a loop!).
+                    let pdir = bfs_next_dir(s, bfs_dist[..], e.x, e.y, 12)
+                    if blood2d.math.abs_f32(pdir.x) + blood2d.math.abs_f32(pdir.y) > 0.01 {
+                        let em = move_with_slide(s, e.x, e.y, pdir.x * sp * dt, pdir.y * sp * dt, 9.0)
+                        e.x = em.x; e.y = em.y
+                    }
+                } else {
+                    let mv_sign: f32 = if d < 95.0 { -0.85 } else if d > 190.0 { 1.0 } else { 0.0 }
+                    if mv_sign != 0.0 {
+                        let em = move_with_slide(s, e.x, e.y, ux * sp * mv_sign * dt, uy * sp * mv_sign * dt, 9.0)
+                        e.x = em.x; e.y = em.y
+                    }
+                    // Predictive leading aim only when the led ray also clears walls!
+                    if e.timer == 0u8 {
+                        let lead_t = blood2d.math.min_f32(0.32, d / 340.0)
+                        let px_l = s.px + s.joy_dx * s.move_speed * lead_t
+                        let py_l = target_y + s.joy_dy * s.move_speed * lead_t
+                        let lead_clear = has_bullet_path(s, e.x, e.y, px_l, py_l, 4.0)
+                        let aim_x = if lead_clear { px_l } else { s.px }
+                        let aim_y = if lead_clear { py_l } else { target_y }
+                        let ldx = aim_x - e.x
+                        let ldy = aim_y - e.y
+                        let ld = fast_sqrt(ldx * ldx + ldy * ldy)
+                        if ld > 1.0 {
+                            spawn_bullet(mut s, e.x, e.y, (ldx / ld) * 340.0, (ldy / ld) * 340.0, (12 + s.floor.to_i32() * 2).to_i16(), B_ORB)
+                        }
+                        e.timer = 34u8 // ~1.7s between fast arcane bolts
+                    }
+                }
+            } else if e.kind == E_ARCHER {
+                let sp: f32 = 74.0
+                if !clear_shot {
+                    let pdir = bfs_next_dir(s, bfs_dist[..], e.x, e.y, 10)
+                    if blood2d.math.abs_f32(pdir.x) + blood2d.math.abs_f32(pdir.y) > 0.01 {
+                        let em = move_with_slide(s, e.x, e.y, pdir.x * sp * dt, pdir.y * sp * dt, 9.0)
+                        e.x = em.x; e.y = em.y
+                    }
+                } else {
+                    let mv_sign: f32 = if d < 105.0 { -0.8 } else if d > 175.0 { 1.0 } else { 0.0 }
+                    if mv_sign != 0.0 {
+                        let em = move_with_slide(s, e.x, e.y, ux * sp * mv_sign * dt, uy * sp * mv_sign * dt, 9.0)
+                        e.x = em.x; e.y = em.y
+                    }
+                    if e.timer == 0u8 {
+                        spawn_bullet(mut s, e.x, e.y, ux * 290.0, uy * 290.0, (9 + s.floor.to_i32() * 2).to_i16(), B_ARROW)
+                        e.timer = 38u8
+                    }
+                }
+            } else {
+                let sp: f32 = if e.kind == E_BAT { 105.0 } else if is_boss { 76.0 + s.floor.to_f32() * 5.0 } else if e.kind == E_SKEL { 80.0 } else { 64.0 }
+                let em = move_with_slide(s, e.x, e.y, ux * sp * dt, uy * sp * dt, if is_boss { 15.0 } else { 9.0 })
+                e.x = em.x; e.y = em.y
+                // Warden targeted single-player attack: aimed 3-bolt fan (5-bolt on F6+) — no 360° sprinkler ring!
+                if is_boss && clear_shot && s.boss_shot_cd <= 0.0 && d2 < aggro_r * aggro_r {
+                    let fan_count: i32 = if s.floor >= 6u32 { 5 } else { 3 }
+                    let half_span = (fan_count.to_f32() - 1.0) * 0.5
+                    let b_spd: f32 = 265.0 + s.floor.to_f32() * 6.0
+                    let b_dmg: i16 = (13 + s.floor.to_i32() * 2).to_i16()
+                    for k in 0..fan_count {
+                        let off = (k.to_f32() - half_span) * 0.18
+                        let co = fast_cos(off)
+                        let si = fast_sin(off)
+                        spawn_bullet(mut s, e.x, e.y, (ux * co - uy * si) * b_spd, (ux * si + uy * co) * b_spd, b_dmg, B_BOSS)
+                    }
+                    s.boss_shot_cd = blood2d.math.max_f32(1.45, 2.35 - s.floor.to_f32() * 0.10)
+                }
+            }
+        }
+        // Solid body physics between player and enemy (enemies may still cross each other!).
+        let sep_dx = s.px - e.x
+        let sep_dy = s.py - e.y
+        let sep_d2 = sep_dx * sep_dx + sep_dy * sep_dy
+        let min_sep: f32 = if is_boss { 28.0 } else { 20.0 }
+        let hit_r: f32 = min_sep + 2.0
+        if sep_d2 < min_sep * min_sep {
+            let sd = fast_sqrt(sep_d2)
+            let nx: f32 = if sd > 0.05 { sep_dx / sd } else { 1.0 }
+            let ny: f32 = if sd > 0.05 { sep_dy / sd } else { 0.0 }
+            let overlap = min_sep - sd
+            let pm = move_with_slide(s, s.px, s.py, nx * overlap * 0.45, ny * overlap * 0.45, 8.0)
+            s.px = pm.x; s.py = pm.y
+            let em = move_with_slide(s, e.x, e.y, -nx * overlap * 0.65, -ny * overlap * 0.65, if is_boss { 15.0 } else { 9.0 })
+            e.x = em.x; e.y = em.y
+        }
+        if sep_d2 < hit_r * hit_r && has_los(s, e.x, e.y, s.px, s.py) {
+            s.enemies[i] = e
+            damage_player(mut s, if is_boss { 22 } else { 12 })
+            if s.scenes.top() != SCENE_PLAYING { return }
+            continue
+        }
+        s.enemies[i] = e
+    }
+
+    // Update XP gems
+    let mag2 = s.magnet_r * s.magnet_r
+    for i in 0..MAX_GEMS {
+        let g = s.gems[i]
+        if g.alive == 0u8 { continue }
+        let dx = s.px - g.x
+        let dy = s.py - g.y
+        let d2 = dx * dx + dy * dy
+        if d2 < mag2 && d2 > 1.0 {
+            let d = fast_sqrt(d2)
+            g.x += (dx / d) * 260.0 * dt
+            g.y += (dy / d) * 260.0 * dt
+        }
+        if d2 < 20.0 * 20.0 {
+            g.alive = 0u8
+            s.xp += g.val.to_u32()
+            s.score += 10u32 * g.val.to_u32()
+            s.audio.play_sfx(blood2d.audio.SFX_SCORE)
+            if s.xp >= s.xp_next {
+                s.xp -= s.xp_next
+                s.level += 1u32
+                s.xp_next = 4u32 + s.level * 3u32
+                roll_upgrades(mut s)
+                s.scenes.replace(SCENE_LEVEL_UP)
+                s.gems[i] = g
+                return
+            }
+        }
+        s.gems[i] = g
+    }
+
+    // Update particles
+    for i in 0..MAX_PARTS {
+        let p = s.parts[i]
+        if p.alive == 0u8 { continue }
+        p.x += p.vx * dt; p.y += p.vy * dt
+        p.vx *= 0.92; p.vy *= 0.92
+        p.life -= dt
+        if p.life <= 0.0 { p.alive = 0u8 }
+        s.parts[i] = p
+    }
+}
+
+pub fn sim_touch(mut s: GameState, action: i32, pointer_id: i32, sx: f32, sy: f32) {
+    if s.initialized == 0u32 { return }
+    let v = s.viewport.screen_to_virtual(sx, sy)
+    let act = blood2d.input.touch_action_from_raw(action)
+    let safe = s.viewport.safe_rect()
+    let cur = s.scenes.top()
+
+    if act is .Down {
+        if blood2d.graphics.button_pressed(mute_btn(safe), action, v.x, v.y) {
+            let _ = s.audio.toggle_mute()
+            sync_save_fields(mut s)
+            return
+        }
+        if cur == SCENE_PLAYING && blood2d.graphics.button_pressed(pause_btn(safe), action, v.x, v.y) {
+            let _ = s.scenes.push(SCENE_PAUSED)
+            s.joy_ptr = -1
+            s.audio.pause_music()
+            return
+        }
+    }
+
+    if cur == SCENE_PLAYING {
+        if act is .Down {
+            if blood2d.graphics.button_pressed(dash_btn(safe), action, v.x, v.y) {
+                if s.dash_cd <= 0.0 {
+                    let dx = if s.joy_ptr >= 0 && (blood2d.math.abs_f32(s.joy_dx) + blood2d.math.abs_f32(s.joy_dy) > 0.1) { s.joy_dx } else if s.facing_left != 0u8 { -1.0 } else { 1.0 }
+                    let dy = if s.joy_ptr >= 0 && (blood2d.math.abs_f32(s.joy_dx) + blood2d.math.abs_f32(s.joy_dy) > 0.1) { s.joy_dy } else { 0.0 }
+                    let dl = fast_sqrt(dx * dx + dy * dy)
+                    s.dash_dx = if dl > 0.01 { dx / dl } else { 1.0 }
+                    s.dash_dy = if dl > 0.01 { dy / dl } else { 0.0 }
+                    s.dash_time = 0.18
+                    s.dash_cd = 1.10
+                    s.invuln = 0.25
+                    s.audio.play_sfx(blood2d.audio.SFX_JUMP)
+                    burst(mut s, s.px, s.py - 12.0, 8u32, 0u8, 120.0)
+                }
+                return
+            }
+            if s.joy_ptr < 0 {
+                s.joy_ptr = pointer_id; s.joy_ox = v.x; s.joy_oy = v.y
+                s.joy_dx = 0.0; s.joy_dy = 0.0
+            }
+        } else if act is .Move && pointer_id == s.joy_ptr {
+            let dx = v.x - s.joy_ox
+            let dy = v.y - s.joy_oy
+            let d = fast_sqrt(dx * dx + dy * dy)
+            let max_r: f32 = 46.0
+            if d > 2.0 {
+                let k = if d > max_r { 1.0 } else { d / max_r }
+                s.joy_dx = (dx / d) * k
+                s.joy_dy = (dy / d) * k
+            } else {
+                s.joy_dx = 0.0; s.joy_dy = 0.0
+            }
+        } else if (act is .Up || act is .Cancel) && pointer_id == s.joy_ptr {
+            s.joy_ptr = -1; s.joy_dx = 0.0; s.joy_dy = 0.0
+        }
+        return
+    }
+
+    if cur == SCENE_FLOORS {
+        let lr = floors_list_rect()
+        if act is .Down {
+            if blood2d.graphics.button_pressed(back_btn(), action, v.x, v.y) {
+                s.floors_drag_ptr = -1
+                request_scene(mut s, SCENE_MENU)
+                return
+            }
+            if v.x >= lr.x && v.x <= lr.right() && v.y >= lr.y && v.y <= lr.bottom() {
+                s.floors_drag_ptr = pointer_id
+                s.floors_drag_start_y = v.y
+                s.floors_drag_last_y = v.y
+                s.floors_drag_moved = 0u8
+            }
+        } else if act is .Move && pointer_id == s.floors_drag_ptr {
+            let dy = v.y - s.floors_drag_last_y
+            s.floors_drag_last_y = v.y
+            s.floors_scroll = blood2d.math.clamp_f32(s.floors_scroll - dy, 0.0, floors_max_scroll())
+            if blood2d.math.abs_f32(v.y - s.floors_drag_start_y) > 10.0 {
+                s.floors_drag_moved = 1u8
+            }
+        } else if act is .Up && pointer_id == s.floors_drag_ptr {
+            let was_drag = s.floors_drag_moved != 0u8
+            s.floors_drag_ptr = -1
+            s.floors_drag_moved = 0u8
+            if !was_drag && v.x >= lr.x && v.x <= lr.right() && v.y >= lr.y && v.y <= lr.bottom() {
+                let rel_y = (v.y - lr.y) + s.floors_scroll
+                let idx = (rel_y / 96.0).to_i32()
+                let local_y = rel_y - idx.to_f32() * 96.0
+                if idx >= 0 && idx < MAX_FLOORS.to_i32() && local_y <= 84.0 {
+                    let tf = (idx + 1).to_u32()
+                    if tf <= s.unlocked_floor { s.floor = tf; request_scene(mut s, SCENE_PLAYING) }
+                }
+            }
+        } else if act is .Cancel && pointer_id == s.floors_drag_ptr {
+            s.floors_drag_ptr = -1
+            s.floors_drag_moved = 0u8
+        }
+        return
+    }
+
+    if !(act is .Down) { return }
+    if cur == SCENE_MENU {
+        if blood2d.graphics.button_pressed(play_btn(), action, v.x, v.y) {
+            s.floor = s.unlocked_floor
+            request_scene(mut s, SCENE_PLAYING)
+        } else if blood2d.graphics.button_pressed(floors_btn(), action, v.x, v.y) {
+            request_scene(mut s, SCENE_FLOORS)
+        }
+    } else if cur == SCENE_LEVEL_UP {
+        for i in 0..3u32 {
+            if blood2d.graphics.button_pressed(upg_card_btn(i), action, v.x, v.y) {
+                let chosen = if i == 0u32 { s.card0 } else if i == 1u32 { s.card1 } else { s.card2 }
+                apply_upgrade(mut s, chosen)
+                s.scenes.replace(SCENE_PLAYING)
+                return
+            }
+        }
+    } else if cur == SCENE_PAUSED {
+        if blood2d.graphics.button_pressed(modal_btn_top(), action, v.x, v.y) {
+            let _ = s.scenes.pop(); s.audio.resume_music()
+        } else if blood2d.graphics.button_pressed(modal_btn_bot(), action, v.x, v.y) {
+            s.audio.resume_music(); request_scene(mut s, SCENE_MENU)
+        }
+    } else if cur == SCENE_CLEAR {
+        if blood2d.graphics.button_pressed(modal_btn_top(), action, v.x, v.y) {
+            s.floor = if s.floor < MAX_FLOORS { s.floor + 1u32 } else { 1u32 }
+            request_scene(mut s, SCENE_PLAYING)
+        } else if blood2d.graphics.button_pressed(modal_btn_bot(), action, v.x, v.y) {
+            request_scene(mut s, SCENE_FLOORS)
+        }
+    } else if cur == SCENE_GAME_OVER {
+        if blood2d.graphics.button_pressed(modal_btn_top(), action, v.x, v.y) { request_scene(mut s, SCENE_PLAYING) }
+        else if blood2d.graphics.button_pressed(modal_btn_bot(), action, v.x, v.y) { request_scene(mut s, SCENE_FLOORS) }
+    }
+}

@@ -1,0 +1,21 @@
+{
+  "app_name": "BloodWave",
+  "app_id": "dev.blood2d.bloodwave",
+  "version_name": "0.1.0",
+  "version_code": 1,
+  "orientation": "portrait",
+  "renderer": "vulkan",
+  "present_mode": "fifo",
+  "min_sdk": 28,
+  "debug_hud": false,
+  "assets": {
+    "audio_slots": {
+      "sfx/door.wav": 0,
+      "sfx/shoot.wav": 1,
+      "sfx/gem.wav": 2,
+      "sfx/hit.wav": 3,
+      "sfx/dash.wav": 4,
+      "music/dungeon.wav": 5
+    }
+  }
+}

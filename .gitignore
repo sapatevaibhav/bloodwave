@@ -1,0 +1,53 @@
+# Blood language build store, cache, and test artifacts
+.blood/
+
+# Compiled / packaged artifacts
+build/
+dist/
+out/
+generated/
+*.apk
+*.aab
+*.so
+*.o
+*.a
+*.dylib
+*.dll
+
+# Android / Gradle / NDK staged & generated artifacts
+runtime/android/app/src/main/jniLibs/
+runtime/android/app/src/main/assets/
+.gradle/
+runtime/android/.gradle/
+runtime/android/.kotlin/
+runtime/android/build/
+runtime/android/app/build/
+runtime/android/app/.cxx/
+local.properties
+runtime/android/local.properties
+captures/
+*.hprof
+*.jks
+*.keystore
+*.idsig
+*.iml
+
+# Python (tools/*.py)
+__pycache__/
+*.py[cod]
+
+# Local runtime / debug artifacts
+*.log
+*.tmp
+blood2d_save.bin
+
+# Editor / IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db

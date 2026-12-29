@@ -1,0 +1,657 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_PATH="${BASH_SOURCE[0]}"
+while [[ -L "$SCRIPT_PATH" ]]; do
+  SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+  LINK_TARGET="$(readlink "$SCRIPT_PATH")"
+  if [[ "$LINK_TARGET" == /* ]]; then
+    SCRIPT_PATH="$LINK_TARGET"
+  else
+    SCRIPT_PATH="$SCRIPT_DIR/$LINK_TARGET"
+  fi
+done
+ROOT_DIR="$(cd "$(dirname "$SCRIPT_PATH")/.." && pwd)"
+BLOOD_BIN="${BLOOD_BIN:-$HOME/.blood/bin/blood}"
+ANDROID_HOME="${ANDROID_HOME:-/opt/android-sdk}"
+NDK_DIR="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
+ADB_BIN="${ADB_BIN:-$ANDROID_HOME/platform-tools/adb}"
+
+find_gradle() {
+  if [[ -n "${GRADLE_BIN:-}" && -x "$GRADLE_BIN" ]]; then
+    echo "$GRADLE_BIN"
+    return 0
+  fi
+  if [[ -x "$ROOT_DIR/runtime/android/gradlew" ]]; then
+    echo "$ROOT_DIR/runtime/android/gradlew"
+    return 0
+  fi
+  local cached
+  # Prefer Gradle 8.x for compatibility with pinned AGP 8.13.2.
+  cached="$(find "$HOME/.gradle/wrapper/dists" -path '*/gradle-8.*' -name gradle -type f 2>/dev/null | sort | tail -n 1 || true)"
+  if [[ -n "$cached" && -x "$cached" ]]; then
+    echo "$cached"
+    return 0
+  fi
+  if command -v gradle >/dev/null 2>&1; then
+    command -v gradle
+    return 0
+  fi
+  return 1
+}
+
+usage() {
+  cat <<'EOF'
+Blood2D CLI — code-first 2D Android game toolchain for Blood
+
+Usage:
+  blood2d doctor
+  blood2d init <dir> [--name "My Game"] [--renderer vulkan|gles3|auto]
+  blood2d new  <dir> [--name "My Game"] [--renderer vulkan|gles3|auto]
+  blood2d sync [game-dir]
+  blood2d check
+  blood2d assets [game-dir] [--out <dir>]
+  blood2d build [game-dir] [--renderer vulkan|gles3|auto] [--release] [--aab] [--out <dir>]
+  blood2d run   [game-dir] [--renderer vulkan|gles3|auto] [--sprites N]
+  blood2d validate [game-dir] [--sprites N]
+  blood2d clean
+EOF
+}
+
+cmd_doctor() {
+  local ok=0
+  check_item() {
+    local label="$1" status="$2" detail="$3"
+    if [[ "$status" == "OK" ]]; then
+      printf "  [OK]   %-18s %s\n" "$label" "$detail"
+    else
+      printf "  [MISS] %-18s %s\n" "$label" "$detail"
+      ok=1
+    fi
+  }
+
+  if [[ -x "$BLOOD_BIN" ]]; then
+    check_item "Blood" "OK" "$("$BLOOD_BIN" --version)"
+  else
+    check_item "Blood" "MISS" "expected at $BLOOD_BIN"
+  fi
+
+  if command -v java >/dev/null 2>&1; then
+    check_item "Java" "OK" "$(java -version 2>&1 | head -n 1)"
+  else
+    check_item "Java" "MISS" "JDK 17+ required"
+  fi
+
+  if [[ -d "$ANDROID_HOME/platforms/android-36" ]]; then
+    check_item "Android SDK" "OK" "$ANDROID_HOME (android-36)"
+  else
+    check_item "Android SDK" "MISS" "missing $ANDROID_HOME/platforms/android-36"
+  fi
+
+  if [[ -x "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android28-clang" ]]; then
+    check_item "Android NDK" "OK" "$NDK_DIR"
+  else
+    check_item "Android NDK" "MISS" "expected NDK 28.2.13676358 at $NDK_DIR"
+  fi
+
+  if [[ -x "$NDK_DIR/shader-tools/linux-x86_64/glslc" ]]; then
+    check_item "SPIR-V glslc" "OK" "$NDK_DIR/shader-tools/linux-x86_64/glslc"
+  else
+    check_item "SPIR-V glslc" "MISS" "missing glslc in NDK"
+  fi
+
+  local gradle_bin=""
+  if gradle_bin="$(find_gradle)"; then
+    check_item "Gradle" "OK" "$gradle_bin"
+  else
+    check_item "Gradle" "MISS" "install gradle or pre-populate ~/.gradle/wrapper/dists"
+  fi
+
+  if [[ -x "$ADB_BIN" ]]; then
+    local devs
+    devs="$("$ADB_BIN" devices | tail -n +2 | grep -v '^$' || true)"
+    if [[ -n "$devs" ]]; then
+      check_item "ADB devices" "OK" "$(echo "$devs" | tr '\n' ' ')"
+    else
+      check_item "ADB devices" "OK" "no device connected"
+    fi
+  else
+    check_item "ADB" "MISS" "expected at $ADB_BIN"
+  fi
+
+  return "$ok"
+}
+
+cmd_init() {
+  if [[ $# -lt 1 ]]; then
+    echo "ERROR: init requires <dir>" >&2
+    exit 1
+  fi
+  local dir="$1"
+  shift
+  local name="" renderer="vulkan"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --name) name="$2"; shift 2 ;;
+      --renderer) renderer="$2"; shift 2 ;;
+      *) echo "ERROR: unknown option $1" >&2; exit 1 ;;
+    esac
+  done
+  case "$renderer" in
+    vulkan|gles3|auto) ;;
+    *) echo "ERROR: --renderer must be vulkan, gles3, or auto" >&2; exit 1 ;;
+  esac
+
+  local base pkg_name app_id
+  base="$(basename "$dir")"
+  [[ -z "$name" ]] && name="$base"
+  pkg_name="$(echo "$base" | tr '[:upper:]-' '[:lower:]_' | tr -cd 'a-z0-9_')"
+  [[ -z "$pkg_name" ]] && pkg_name="my_game"
+  app_id="dev.blood2d.$(echo "$pkg_name" | tr -d '_')"
+
+  mkdir -p "$dir/assets/sfx"
+  cat > "$dir/package.blood" <<EOF
+Package {
+    name: "$pkg_name"
+    deps: [
+        Dep { name: "blood2d", allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "game_abi_version",
+            "game_init",
+            "game_update",
+            "game_touch",
+            "game_set_safe_insets",
+            "game_snapshot",
+            "game_render_commands",
+            "game_set_stress_count",
+            "game_register_asset",
+            "game_register_frame",
+            "game_register_font",
+            "game_register_tag",
+            "game_save_load",
+            "game_save_export",
+            "game_decode_aseprite",
+            "game_pause",
+            "game_resume",
+            "game_shutdown",
+            "blood2d_state_slot",
+            "blood2d_asset_slot",
+        ]
+    }
+}
+EOF
+
+  cat > "$dir/info.json" <<EOF
+{
+  "app_name": "$name",
+  "app_id": "$app_id",
+  "version_name": "0.1.0",
+  "version_code": 1,
+  "orientation": "portrait",
+  "renderer": "$renderer",
+  "min_sdk": 28
+}
+EOF
+
+  cat > "$dir/game.blood" <<EOF
+namespace $pkg_name
+
+pub const ABI_VERSION: u32 = 12
+priv const VIRTUAL_W: f32 = 540.0
+priv const VIRTUAL_H: f32 = 960.0
+
+@repr(C) @derive(Copy)
+pub struct GameState {
+    pub x: f32 = 270.0
+    pub y: f32 = 480.0
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    pub initialized: u32 = 0
+    pub paused: u32 = 0
+    pub touch_count: u32 = 0
+    pub tick_count: u32 = 0
+    pub pending_sfx: u32 = 0
+    pub safe: blood2d.math.SafeInsets = blood2d.math.SafeInsets {}
+    pub viewport: blood2d.math.Viewport = blood2d.math.Viewport {}
+    pub touches: blood2d.input.TouchTracker = blood2d.input.TouchTracker {}
+}
+
+extern service StateSlot {
+    fn ptr() -> std.ffi.MutPtr<GameState> = "blood2d_state_slot"
+}
+
+extern service AssetSlot {
+    fn ptr() -> std.ffi.MutPtr<blood2d.assets.AssetTable> = "blood2d_asset_slot"
+}
+
+priv fn load_state() -> GameState needs { StateSlot, std.Unsafe } { StateSlot.ptr().read() }
+priv fn store_state(move s: GameState) needs { StateSlot, std.Unsafe } { StateSlot.ptr().write(move s) }
+priv fn load_assets() -> blood2d.assets.AssetTable needs { AssetSlot, std.Unsafe } { AssetSlot.ptr().read() }
+priv fn store_assets(move t: blood2d.assets.AssetTable) needs { AssetSlot, std.Unsafe } { AssetSlot.ptr().write(move t) }
+
+@export("game_abi_version") pub fn abi_version() -> u32 { ABI_VERSION }
+
+@export("game_init")
+pub fn init(width: u32, height: u32) -> i32 {
+    provide { StateSlot, std.Unsafe } {
+        let prev = load_state()
+        let w = width.to_f32()
+        let h = height.to_f32()
+        let vp = blood2d.math.Viewport.new(w, h, VIRTUAL_W, VIRTUAL_H, .Contain).with_safe_insets(prev.safe)
+        let s = GameState {
+            x: if prev.initialized != 0 { prev.x } else { VIRTUAL_W * 0.5 },
+            y: if prev.initialized != 0 { prev.y } else { VIRTUAL_H * 0.5 },
+            width: w,
+            height: h,
+            initialized: 1,
+            paused: 0,
+            touch_count: prev.touch_count,
+            tick_count: prev.tick_count,
+            pending_sfx: prev.pending_sfx,
+            safe: prev.safe,
+            viewport: vp,
+            touches: prev.touches,
+        }
+        store_state(move s)
+        0
+    }
+}
+
+@export("game_set_safe_insets")
+pub fn set_safe_insets(left: f32, top: f32, right: f32, bottom: f32) {
+    provide { StateSlot, std.Unsafe } {
+        let s = load_state()
+        s.safe = blood2d.math.SafeInsets { left, top, right, bottom }
+        s.viewport = s.viewport.with_safe_insets(s.safe)
+        store_state(move s)
+    }
+}
+
+@export("game_update")
+pub fn update(delta_seconds: f32) {
+    provide { StateSlot, std.Unsafe } {
+        let s = load_state()
+        if s.initialized != 0 && s.paused == 0 && blood2d.core.clamp_dt(delta_seconds, 0.05) > 0.0 {
+            s.tick_count += 1
+            store_state(move s)
+        }
+    }
+}
+
+@export("game_touch")
+pub fn touch(action: i32, pointer_id: i32, x: f32, y: f32) {
+    provide { StateSlot, std.Unsafe } {
+        let s = load_state()
+        let v = s.viewport.screen_to_virtual(x, y)
+        s.touches.apply(action, pointer_id, v.x, v.y)
+        if blood2d.input.touch_action_from_raw(action) is .Down {
+            s.x = v.x; s.y = v.y; s.touch_count += 1
+            s.pending_sfx = blood2d.audio.trigger(s.pending_sfx, blood2d.audio.SFX_TAP)
+        }
+        store_state(move s)
+    }
+}
+
+@export("game_snapshot")
+pub fn snapshot(mut out: blood2d.core.FrameSnapshot) {
+    provide { StateSlot, std.Unsafe } {
+        let s = load_state()
+        out = blood2d.core.FrameSnapshot { x: s.x, y: s.y, width: s.width, height: s.height, paused: s.paused, initialized: s.initialized, touch_count: s.touch_count, tick_count: s.tick_count, draw_count: 1, sfx_mask: s.pending_sfx }
+        if s.pending_sfx != 0 { s.pending_sfx = 0; store_state(move s) }
+    }
+}
+
+@export("game_render_commands")
+pub fn render_commands(mut out: [blood2d.graphics.DrawCmd]) -> u32 {
+    provide { StateSlot, AssetSlot, std.Unsafe } {
+        let s = load_state()
+        if s.initialized == 0 { return 0 }
+        let n: u64 = 0
+        // Look up any uploaded sprite by path (e.g. load_assets().find("player.aseprite")).
+        let _assets = load_assets()
+        let safe = s.viewport.safe_rect()
+        let box = s.viewport.to_screen_rect(blood2d.math.Rect.new(s.x - 32.0, s.y - 32.0, 64.0, 64.0))
+        n = blood2d.graphics.push_cmd(mut out, n, blood2d.graphics.quad_cmd(box, blood2d.math.Color.from_hex(0x38BDF8, 1.0)))
+        let pos = s.viewport.virtual_to_screen(safe.x + safe.w * 0.5, safe.y + 40.0)
+        n = blood2d.graphics.draw_text_centered(mut out, n, "TAP OR DRAG", pos.x, pos.y, s.viewport.to_screen_scale(3.0), blood2d.math.Color.from_hex(0xCBD5E1, 1.0))
+        n.to_u32()
+    }
+}
+
+@export("game_set_stress_count") pub fn set_stress_count(_count: u32) {}
+@export("game_register_asset")
+pub fn register_asset(slot: u32, path: [u8], width: u32, height: u32, frame_count: u32, frame_duration_ms: u32, loop_mode: u32, u0: f32, v0: f32, u1: f32, v1: f32) -> i32 {
+    provide { AssetSlot, std.Unsafe } {
+        let table = load_assets()
+        let rc = table.register_region(path, slot, width, height, frame_count, frame_duration_ms, loop_mode, u0, v0, u1, v1)
+        store_assets(move table)
+        rc
+    }
+}
+@export("game_register_frame")
+pub fn register_frame(slot: u32, path: [u8], width: u32, height: u32, frame_count: u32, frame_duration_ms: u32, loop_mode: u32, frame_index: u32, u0: f32, v0: f32, u1: f32, v1: f32, trim_x: f32, trim_y: f32, trim_w: f32, trim_h: f32, frame_flags: u32) -> i32 {
+    provide { AssetSlot, std.Unsafe } {
+        let table = load_assets()
+        let rc = table.register_frame(path, slot, width, height, frame_count, frame_duration_ms, loop_mode, frame_index, u0, v0, u1, v1, trim_x, trim_y, trim_w, trim_h, frame_flags)
+        store_assets(move table)
+        rc
+    }
+}
+@export("game_register_font")
+pub fn register_font(path: [u8], cols: u32, rows: u32, first_char: u32, char_count: u32, cell_w: f32, cell_h: f32, line_gap: f32, is_sdf: u32, advances: [u16], offsets: [i16]) -> i32 {
+    provide { AssetSlot, std.Unsafe } {
+        let table = load_assets()
+        let rc = table.register_font(path, cols, rows, first_char, char_count, cell_w, cell_h, line_gap, is_sdf, advances, offsets)
+        store_assets(move table)
+        rc
+    }
+}
+@export("game_register_tag")
+pub fn register_tag(path: [u8], tag_name: [u8], from_frame: u32, to_frame: u32, direction: u32) -> i32 {
+    provide { AssetSlot, std.Unsafe } {
+        let table = load_assets()
+        let rc = table.register_tag(path, tag_name, from_frame, to_frame, direction)
+        store_assets(move table)
+        rc
+    }
+}
+@export("game_save_load") pub fn save_load(_src: [u8]) -> i32 { 0 }
+@export("game_save_export") pub fn save_export(mut _out: [u8]) -> u32 { 0u32 }
+@export("game_decode_aseprite") pub fn decode_aseprite(_src: [u8], mut _out: [u8], mut _info: blood2d.assets.AseInfo) -> i32 { -1 }
+@export("game_pause") pub fn pause() { provide { StateSlot, std.Unsafe } { let s = load_state(); s.paused = 1; store_state(move s) } }
+@export("game_resume") pub fn resume() { provide { StateSlot, std.Unsafe } { let s = load_state(); s.paused = 0; store_state(move s) } }
+@export("game_shutdown") pub fn shutdown() { provide { StateSlot, std.Unsafe } { store_state(GameState {}) } }
+EOF
+
+  echo "OK: scaffolded Blood2D game at $dir (renderer=$renderer)"
+  echo "    Add $dir to workspace.blood and drop your sprites in $dir/assets/"
+}
+
+cmd_assets() {
+  local game_dir
+  game_dir="$(default_game_dir)"
+  local out_dir=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --out) out_dir="$2"; shift 2 ;;
+      --*) echo "ERROR: unknown option $1" >&2; exit 1 ;;
+      *) game_dir="$1"; shift ;;
+    esac
+  done
+  game_dir="$(cd "$game_dir" && pwd)"
+  if [[ ! -f "$game_dir/package.blood" ]]; then
+    echo "ERROR: $game_dir/package.blood not found" >&2
+    exit 1
+  fi
+  if [[ -z "$out_dir" ]]; then
+    out_dir="$ROOT_DIR/build/assets/$(basename "$game_dir")"
+  fi
+  mkdir -p "$out_dir"
+  out_dir="$(cd "$out_dir" && pwd)"
+  local config_args=()
+  if [[ -f "$game_dir/info.json" ]]; then
+    config_args=(--config "$game_dir/info.json")
+  fi
+  python3 "$ROOT_DIR/tools/pack-assets.py" \
+    --assets "$game_dir/assets" \
+    "${config_args[@]}" \
+    --out "$out_dir" \
+    --allow-missing
+}
+
+cmd_check() {
+  (cd "$ROOT_DIR" && "$BLOOD_BIN" test && "$BLOOD_BIN" check)
+}
+
+default_game_dir() {
+  if [[ -f "$PWD/package.blood" ]]; then
+    echo "$PWD"
+  else
+    echo "$ROOT_DIR"
+  fi
+}
+
+cmd_build() {
+  local game_dir
+  game_dir="$(default_game_dir)"
+  local renderer_override="" variant="Debug" format="apk" out_dir=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --renderer) renderer_override="$2"; shift 2 ;;
+      --release) variant="Release"; shift ;;
+      --aab) format="aab"; shift ;;
+      --out) out_dir="$2"; shift 2 ;;
+      --*) echo "ERROR: unknown option $1" >&2; exit 1 ;;
+      *) game_dir="$1"; shift ;;
+    esac
+  done
+
+  if [[ -n "$renderer_override" ]]; then
+    BLOOD2D_RENDERER="$renderer_override" "$ROOT_DIR/tools/build-blood-android.sh" "$game_dir"
+  else
+    "$ROOT_DIR/tools/build-blood-android.sh" "$game_dir"
+  fi
+
+  local gradle_bin gradle_task
+  gradle_bin="$(find_gradle)" || { echo "ERROR: gradle not found" >&2; exit 1; }
+  if [[ "$format" == "aab" ]]; then
+    gradle_task="bundle${variant}"
+  else
+    gradle_task="assemble${variant}"
+  fi
+
+  local -a gradle_args=("-p" "$ROOT_DIR/runtime/android" "$gradle_task" "--no-daemon")
+  if [[ -n "$out_dir" ]]; then
+    gradle_args+=("-Pblood2d.outputDir=$(mkdir -p "$out_dir" && cd "$out_dir" && pwd)")
+  fi
+
+  ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_HOME" \
+    "$gradle_bin" "${gradle_args[@]}"
+}
+
+cmd_run() {
+  local game_dir
+  game_dir="$(default_game_dir)"
+  local renderer_override="" sprites="0"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --renderer) renderer_override="$2"; shift 2 ;;
+      --sprites) sprites="$2"; shift 2 ;;
+      --*) echo "ERROR: unknown option $1" >&2; exit 1 ;;
+      *) game_dir="$1"; shift ;;
+    esac
+  done
+
+  if [[ -n "$renderer_override" ]]; then
+    cmd_build "$game_dir" --renderer "$renderer_override"
+  else
+    cmd_build "$game_dir"
+  fi
+
+  local app_id pkg_name renderer apk
+  app_id="$(grep '^blood2d.appId=' "$ROOT_DIR/generated/android.properties" | cut -d= -f2-)"
+  pkg_name="$(grep '^blood2d.pkgName=' "$ROOT_DIR/generated/android.properties" | cut -d= -f2- | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+  renderer="$(grep '^blood2d.renderer=' "$ROOT_DIR/generated/android.properties" | cut -d= -f2- | tr '[:upper:]' '[:lower:]')"
+  apk="$ROOT_DIR/build/outputs/apk/${pkg_name}-${renderer}-debug.apk"
+  if [[ ! -f "$apk" ]]; then
+    echo "ERROR: expected APK at $apk" >&2
+    exit 1
+  fi
+  "$ADB_BIN" install -r "$apk"
+  "$ADB_BIN" shell am start -W -n "$app_id/dev.blood2d.poc.MainActivity" --ei sprites "$sprites"
+}
+
+cmd_validate() {
+  local game_dir
+  game_dir="$(default_game_dir)"
+  local sprites="0"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --sprites) sprites="$2"; shift 2 ;;
+      --*) echo "ERROR: unknown option $1" >&2; exit 1 ;;
+      *) game_dir="$1"; shift ;;
+    esac
+  done
+
+  "$ROOT_DIR/tools/fetch-vulkan-validation.sh"
+
+  local validation_out="$ROOT_DIR/build/validation"
+  export BLOOD2D_VULKAN_VALIDATION=1
+  cmd_build "$game_dir" --renderer vulkan --out "$validation_out"
+  unset BLOOD2D_VULKAN_VALIDATION
+  # Do not leave the ~27 MB layer staged in jniLibs after the validation APK is built.
+  rm -f "$ROOT_DIR/runtime/android/app/src/main/jniLibs/arm64-v8a/libVkLayer_khronos_validation.so"
+
+  local app_id pkg_name apk
+  app_id="$(grep '^blood2d.appId=' "$ROOT_DIR/generated/android.properties" | cut -d= -f2-)"
+  pkg_name="$(grep '^blood2d.pkgName=' "$ROOT_DIR/generated/android.properties" | cut -d= -f2- | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+  apk="$validation_out/apk/${pkg_name}-vulkan-debug.apk"
+  if [[ ! -f "$apk" ]]; then
+    echo "ERROR: expected APK at $apk" >&2
+    exit 1
+  fi
+
+  "$ADB_BIN" install -r "$apk" >/dev/null
+  rm -rf "$validation_out"
+  "$ADB_BIN" shell am force-stop "$app_id" || true
+  "$ADB_BIN" shell settings put global enable_gpu_debug_layers 1
+  "$ADB_BIN" shell settings put global gpu_debug_app "$app_id"
+  "$ADB_BIN" shell settings put global gpu_debug_layers VK_LAYER_KHRONOS_validation
+  "$ADB_BIN" shell settings put global gpu_debug_layer_app "$app_id"
+  "$ADB_BIN" logcat -c
+  "$ADB_BIN" shell am start -W -n "$app_id/dev.blood2d.poc.MainActivity" --ei sprites "$sprites" >/dev/null
+  sleep 5
+
+  local logs validation_errors
+  logs="$("$ADB_BIN" logcat -d -s Blood2DVK:V Blood2DVKVal:V Blood2D:V Blood2DPerf:V VALIDATION:V 2>/dev/null || true)"
+
+  "$ADB_BIN" shell settings delete global gpu_debug_layers >/dev/null || true
+  "$ADB_BIN" shell settings delete global gpu_debug_layer_app >/dev/null || true
+  "$ADB_BIN" shell settings delete global gpu_debug_app >/dev/null || true
+  "$ADB_BIN" shell settings delete global enable_gpu_debug_layers >/dev/null || true
+  "$ADB_BIN" shell am force-stop "$app_id" || true
+
+  # Restore the normal-sized APK on-device (validation APKs add the ~27 MB layer).
+  local normal_apk="$ROOT_DIR/build/outputs/apk/${pkg_name}-vulkan-debug.apk"
+  if [[ -f "$normal_apk" ]]; then
+    "$ADB_BIN" install -r "$normal_apk" >/dev/null 2>&1 || true
+  else
+    "$ADB_BIN" uninstall "$app_id" >/dev/null 2>&1 || true
+  fi
+
+  if ! grep -q "Vulkan validation layer enabled" <<< "$logs" || ! grep -q "Blood2DPerf:" <<< "$logs"; then
+    echo "$logs" >&2
+    echo "ERROR: VK_LAYER_KHRONOS_validation did not produce a running frame (check APK/device)" >&2
+    exit 1
+  fi
+  validation_errors="$(grep -c 'Validation Error' <<< "$logs" || true)"
+  echo "$logs"
+  if [[ "$validation_errors" != "0" ]]; then
+    echo "FAIL: $validation_errors Vulkan validation error(s) detected" >&2
+    exit 1
+  fi
+  echo "OK: active Vulkan validation run completed with 0 validation errors"
+}
+
+copy_vendor_sdk() {
+  local target_dir="$1"
+  local dst="$target_dir/vendor/blood2d"
+  rm -rf "$dst"
+  mkdir -p "$dst"
+  cp -R "$ROOT_DIR/blood2d/." "$dst/"
+  rm -rf "$dst/.blood" "$dst/__pycache__"
+  local sha
+  sha="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+  cat > "$dst/.blood2d-version" <<EOF
+abi=12
+blood=0.0.26
+commit=$sha
+EOF
+}
+
+cmd_new() {
+  if [[ $# -lt 1 ]]; then
+    echo "ERROR: new requires <dir>" >&2
+    exit 1
+  fi
+  local dir="$1"
+  cmd_init "$@"
+  copy_vendor_sdk "$dir"
+  cat > "$dir/workspace.blood" <<'EOF'
+Workspace {
+    members: [
+        ".",
+        "vendor/blood2d",
+    ]
+    toolchain: "0.0.26"
+}
+EOF
+  local name
+  name="$(basename "$dir")"
+  if [[ ! -f "$dir/README.md" ]]; then
+    cat > "$dir/README.md" <<EOF
+# $name
+
+Standalone Blood2D game project (ABI v12, Blood \`0.0.26\`).
+
+\`\`\`sh
+blood2d build . --renderer vulkan
+blood2d run .
+blood2d sync .    # Update vendored vendor/blood2d/ from Blood2D repo
+\`\`\`
+EOF
+  fi
+  echo "OK: created standalone Blood2D project at $dir (vendored vendor/blood2d + workspace.blood)"
+}
+
+cmd_sync() {
+  local game_dir="${1:-$PWD}"
+  if [[ ! -f "$game_dir/package.blood" ]]; then
+    echo "ERROR: $game_dir/package.blood not found" >&2
+    exit 1
+  fi
+  game_dir="$(cd "$game_dir" && pwd)"
+  if [[ ! -d "$game_dir/vendor/blood2d" ]]; then
+    echo "ERROR: $game_dir/vendor/blood2d not found (only external projects created with 'blood2d new' need sync)" >&2
+    exit 1
+  fi
+  copy_vendor_sdk "$game_dir"
+  echo "OK: synced vendor/blood2d/ in $game_dir to ABI v12 (Blood 0.0.26)"
+  local game_abi
+  game_abi="$(grep -oE 'ABI_VERSION[^=]*=[[:space:]]*[0-9]+' "$game_dir/game.blood" "$game_dir/types.blood" 2>/dev/null | head -n 1 | grep -oE '[0-9]+$' || true)"
+  if [[ -n "$game_abi" && "$game_abi" != "12" ]]; then
+    echo "WARN: $game_dir uses ABI_VERSION=$game_abi; update game_register_font(offsets) and bump ABI_VERSION to 12." >&2
+  fi
+}
+
+cmd_clean() {
+  rm -rf "$ROOT_DIR/build" "$ROOT_DIR/generated" \
+    "$ROOT_DIR/runtime/android/app/src/main/jniLibs" \
+    "$ROOT_DIR/runtime/android/app/src/main/assets" \
+    "$ROOT_DIR/runtime/android/app/build"
+  echo "OK: cleaned build outputs and staged artifacts"
+}
+
+if [[ $# -lt 1 ]]; then
+  usage
+  exit 1
+fi
+
+sub="$1"
+shift
+case "$sub" in
+  doctor) cmd_doctor ;;
+  init) cmd_init "$@" ;;
+  new) cmd_new "$@" ;;
+  sync) cmd_sync "$@" ;;
+  check) cmd_check ;;
+  assets) cmd_assets "$@" ;;
+  build) cmd_build "$@" ;;
+  run) cmd_run "$@" ;;
+  validate) cmd_validate "$@" ;;
+  clean) cmd_clean ;;
+  -h|--help|help) usage ;;
+  *) echo "ERROR: unknown command '$sub'" >&2; usage; exit 1 ;;
+esac

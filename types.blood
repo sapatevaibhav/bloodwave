@@ -1,0 +1,358 @@
+namespace bloodwave
+
+pub const ABI_VERSION: u32 = 12
+pub const VIRTUAL_W: f32 = 540.0
+pub const VIRTUAL_H: f32 = 960.0
+pub const SAVE_VERSION: u32 = 1u32
+pub const MUSIC_SLOT: u32 = 5u32
+
+// Dynamic dungeon grid backing buffer (F1-4: 17x17, F5: 21x21, F6-10: 23x23).
+pub const MAX_MAP_W: u32 = 23u32
+pub const MAX_MAP_H: u32 = 23u32
+pub const MAX_MAP_CELLS: u64 = 529
+pub const TILE_SZ: f32 = 56.0
+pub const MAX_FLOORS: u32 = 10u32
+
+// Tile types
+pub const T_FLOOR: u8 = 0u8
+pub const T_WALL: u8 = 1u8
+pub const T_SPAWN: u8 = 2u8
+pub const T_BOSS: u8 = 3u8
+pub const T_EXIT: u8 = 4u8
+
+// Entity caps (sized comfortably inside 16 KB blood2d_state_slot)
+pub const MAX_ENEMIES: u64 = 52
+pub const MAX_BULLETS: u64 = 48
+pub const MAX_GEMS: u64 = 40
+pub const MAX_PARTS: u64 = 48
+
+// Enemy kinds (3 melee + 2 ranged + Boss)
+pub const E_SLIME: u8 = 0u8
+pub const E_BAT: u8 = 1u8
+pub const E_SKEL: u8 = 2u8
+pub const E_BOSS: u8 = 3u8
+pub const E_CULTIST: u8 = 4u8 // ranged wizard (amber-orange arcane bolts)
+pub const E_ARCHER: u8 = 5u8  // ranged ranger (fast bone arrows)
+
+// Bullet ownership tags
+pub const B_PLAYER: u8 = 0u8
+pub const B_BOSS: u8 = 1u8
+pub const B_ORB: u8 = 2u8     // Wizard fiery amber-orange arcane bolt
+pub const B_ARROW: u8 = 3u8   // Archer bone arrow
+
+// Movement facing direction
+pub const DIR_SIDE: u8 = 0u8
+pub const DIR_DOWN: u8 = 1u8
+pub const DIR_UP: u8 = 2u8
+
+// Scenes pushed on blood2d.scene.SceneStack
+pub const SCENE_MENU: u32 = 0u32
+pub const SCENE_FLOORS: u32 = 1u32
+pub const SCENE_PLAYING: u32 = 2u32
+pub const SCENE_LEVEL_UP: u32 = 3u32
+pub const SCENE_PAUSED: u32 = 4u32
+pub const SCENE_CLEAR: u32 = 5u32
+pub const SCENE_GAME_OVER: u32 = 6u32
+
+// Asset paths
+pub const KNIGHT_PATH: str = "knight.aseprite"
+pub const KNIGHT_UD_PATH: str = "knight_ud.aseprite"
+pub const BLADE_PATH: str = "blade.aseprite"
+pub const BOLT_PATH: str = "bolt.aseprite"
+pub const SLIME_PATH: str = "slime.aseprite"
+pub const BAT_PATH: str = "bat.aseprite"
+pub const SKEL_PATH: str = "skeleton.aseprite"
+pub const CULTIST_PATH: str = "cultist.aseprite"
+pub const ARCHER_PATH: str = "archer.aseprite"
+pub const BOSS_PATH: str = "boss.aseprite"
+pub const GEM_PATH: str = "gem.aseprite"
+pub const KEY_PATH: str = "key.aseprite"
+pub const DOOR_PATH: str = "door.aseprite"
+pub const WALL_PATH: str = "tile_wall.aseprite"
+pub const FLOOR_PATH: str = "tile_floor.aseprite"
+pub const ICONS_PATH: str = "icons.aseprite"
+pub const FLOOR_ICONS_PATH: str = "floor_icons.aseprite"
+pub const FONT_PATH: str = "font_sdf.png"
+
+// Upgrade IDs for 3-card level-up picker
+pub const UPG_MULTISHOT: u8 = 0u8
+pub const UPG_BLADES: u8 = 1u8
+pub const UPG_HASTE: u8 = 2u8
+pub const UPG_DAMAGE: u8 = 3u8
+pub const UPG_HEAL: u8 = 4u8
+pub const UPG_SPEED: u8 = 5u8
+pub const UPG_MAGNET: u8 = 6u8
+
+@repr(C) @derive(Copy)
+pub struct Enemy {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub hp: i16 = 0
+    pub max_hp: i16 = 0
+    pub kind: u8 = 0u8
+    pub alive: u8 = 0u8
+    pub flash: u8 = 0u8
+    pub timer: u8 = 0u8 // per-enemy ranged shot cooldown (ticks / 10)
+}
+
+@repr(C) @derive(Copy)
+pub struct Bullet {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub dmg: i16 = 0
+    pub from_enemy: u8 = 0u8
+    pub alive: u8 = 0u8
+}
+
+@repr(C) @derive(Copy)
+pub struct Gem {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub val: u16 = 1u16
+    pub alive: u8 = 0u8
+    pub pad: u8 = 0u8
+}
+
+@repr(C) @derive(Copy)
+pub struct Particle {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vy: f32 = 0.0
+    pub life: f32 = 0.0
+    pub color_id: u8 = 0u8
+    pub size: u8 = 4u8
+    pub alive: u8 = 0u8
+    pub pad: u8 = 0u8
+}
+
+@repr(C) @derive(Copy)
+pub struct GameState {
+    pub initialized: u32 = 0
+    pub paused: u32 = 0
+    pub width: f32 = 0.0
+    pub height: f32 = 0.0
+    pub anim_time: f32 = 0.0
+    pub tick_count: u32 = 0
+    pub rng_state: u32 = 0xB100D2D1u32
+
+    // Progression & save
+    pub floor: u32 = 1u32
+    pub unlocked_floor: u32 = 1u32
+    pub floors_scroll: f32 = 0.0
+    pub floors_drag_ptr: i32 = -1
+    pub floors_drag_start_y: f32 = 0.0
+    pub floors_drag_last_y: f32 = 0.0
+    pub floors_drag_moved: u8 = 0u8
+    pub map_w: u32 = 17u32
+    pub map_h: u32 = 17u32
+    pub best_scores: [u32; 10] = [0u32; 10]
+
+    // Round stats
+    pub score: u32 = 0u32
+    pub kills: u32 = 0u32
+    pub elapsed: f32 = 0.0
+    pub key_state: u8 = 0u8
+    pub moving: u8 = 0u8
+    pub facing_left: u8 = 0u8
+    pub move_dir: u8 = 0u8 // DIR_SIDE / DIR_DOWN / DIR_UP
+    pub boss_alive: u8 = 0u8
+
+    // Objective coordinates (world space)
+    pub key_x: f32 = 0.0
+    pub key_y: f32 = 0.0
+    pub exit_x: f32 = 0.0
+    pub exit_y: f32 = 0.0
+
+    // Player
+    pub px: f32 = 0.0
+    pub py: f32 = 0.0
+    pub hp: i32 = 100
+    pub max_hp: i32 = 100
+    pub xp: u32 = 0u32
+    pub xp_next: u32 = 5u32
+    pub level: u32 = 1u32
+    pub invuln: f32 = 0.0
+    pub hit_flash: f32 = 0.0
+    pub attack_anim: f32 = 0.0
+    pub cast_flash: f32 = 0.0
+
+    // Combat & upgrades
+    pub fire_cd: f32 = 0.0
+    pub fire_rate: f32 = 0.78
+    pub multishot: u8 = 1u8
+    pub blade_count: u8 = 1u8
+    pub dmg_bonus: i16 = 0
+    pub move_speed: f32 = 245.0
+    pub magnet_r: f32 = 95.0
+    pub blade_angle: f32 = 0.0
+    pub dash_cd: f32 = 0.0
+    pub dash_time: f32 = 0.0
+    pub dash_dx: f32 = 0.0
+    pub dash_dy: f32 = 0.0
+    pub spawn_timer: f32 = 1.6
+    pub boss_shot_cd: f32 = 2.2
+
+    // Level-up choices
+    pub card0: u8 = 0u8
+    pub card1: u8 = 1u8
+    pub card2: u8 = 2u8
+
+    // Floating virtual thumbstick
+    pub joy_ptr: i32 = -1
+    pub joy_ox: f32 = 0.0
+    pub joy_oy: f32 = 0.0
+    pub joy_dx: f32 = 0.0
+    pub joy_dy: f32 = 0.0
+
+    // Framework modules
+    pub scenes: blood2d.scene.SceneStack = blood2d.scene.SceneStack {}
+    pub transition: blood2d.scene.Transition = blood2d.scene.Transition {}
+    pub save: blood2d.core.SaveStore = blood2d.core.SaveStore {}
+    pub audio: blood2d.audio.AudioState = blood2d.audio.AudioState {}
+    pub safe: blood2d.math.SafeInsets = blood2d.math.SafeInsets {}
+    pub viewport: blood2d.math.Viewport = blood2d.math.Viewport {}
+    pub camera: blood2d.math.Camera2D = blood2d.math.Camera2D {}
+
+    // Maze & pools (sized for up to 23x23 dungeons)
+    pub map: [u8; 529] = [0u8; 529]
+    pub fog: [u8; 529] = [0u8; 529]
+    pub enemies: [Enemy; 52] = [Enemy {}; 52]
+    pub bullets: [Bullet; 48] = [Bullet {}; 48]
+    pub gems: [Gem; 40] = [Gem {}; 40]
+    pub parts: [Particle; 48] = [Particle {}; 48]
+}
+
+extern service StateSlot {
+    fn ptr() -> std.ffi.MutPtr<GameState> = "blood2d_state_slot"
+}
+
+extern service AssetSlot {
+    fn ptr() -> std.ffi.MutPtr<blood2d.assets.AssetTable> = "blood2d_asset_slot"
+}
+
+// --- Pure-Blood math helpers (zero deps, zero traps) ---
+@overflow(wrap)
+pub fn next_u32(mut s: GameState) -> u32 {
+    let x = s.rng_state
+    x ^= x << 13u32
+    x ^= x >> 17u32
+    x ^= x << 5u32
+    s.rng_state = if x == 0u32 { 0x9E3779B9u32 } else { x }
+    s.rng_state
+}
+
+pub fn fast_sqrt(x: f32) -> f32 {
+    if x <= 0.0 { return 0.0 }
+    let g = if x > 1.0 { x * 0.5 } else { 1.0 }
+    g = 0.5 * (g + x / g)
+    g = 0.5 * (g + x / g)
+    g = 0.5 * (g + x / g)
+    g = 0.5 * (g + x / g)
+    g
+}
+
+pub fn fast_sin(a_in: f32) -> f32 {
+    let pi: f32 = 3.14159265
+    let tau: f32 = 6.2831853
+    let a = a_in - (a_in / tau).to_i32().to_f32() * tau
+    if a > pi { a -= tau }
+    if a < -pi { a += tau }
+    let b: f32 = 1.27323954
+    let c: f32 = -0.40528473
+    let y = b * a + c * a * blood2d.math.abs_f32(a)
+    0.225 * (y * blood2d.math.abs_f32(y) - y) + y
+}
+
+pub fn fast_cos(a_in: f32) -> f32 {
+    fast_sin(a_in + 1.57079632)
+}
+
+pub fn fast_atan2(y: f32, x: f32) -> f32 {
+    let ay = blood2d.math.abs_f32(y)
+    let ax = blood2d.math.abs_f32(x)
+    if ax < 0.0001 && ay < 0.0001 { return 0.0 }
+    let mx = if ax > ay { ax } else { ay }
+    let mn = if ax > ay { ay } else { ax }
+    let a = mn / mx
+    let s = a * a
+    let r = ((-0.04649647 * s + 0.15931422) * s - 0.32762276) * s * a + a
+    if ay > ax { r = 1.57079632 - r }
+    if x < 0.0 { r = 3.14159265 - r }
+    if y < 0.0 { r = -r }
+    r
+}
+
+pub fn upg_name(upg: u8) -> [u8] {
+    if upg == UPG_MULTISHOT { "+1 BOLT SPREAD" }
+    else if upg == UPG_BLADES { "+1 ORBIT BLADE" }
+    else if upg == UPG_HASTE { "+20% FIRE RATE" }
+    else if upg == UPG_DAMAGE { "+10 BOLT DAMAGE" }
+    else if upg == UPG_HEAL { "+25 HP & FULL HEAL" }
+    else if upg == UPG_SPEED { "+MOVE SPEED" }
+    else { "+GEM MAGNET" }
+}
+
+pub fn floor_dim(f: u32) -> u32 {
+    if f <= 4u32 { 17u32 }
+    else if f == 5u32 { 21u32 }
+    else { 23u32 }
+}
+
+/// Boss archetype per floor (reuses existing sprites, enlarged — zero new assets).
+/// F5: Giant Archer Boss, F10: Giant Mage Boss (8-tile range), elsewhere: Warden.
+pub fn floor_boss_kind(f: u32) -> u8 {
+    if f == 5u32 { E_ARCHER }
+    else if f == 10u32 { E_CULTIST }
+    else { E_BOSS }
+}
+
+pub fn boss_objective_label(f: u32) -> [u8] {
+    if f == 5u32 { "SLAY ARCHER" }
+    else if f == 10u32 { "SLAY MAGE" }
+    else { "SLAY WARDEN" }
+}
+
+pub fn floor_boss_badge(f: u32) -> [u8] {
+    if f == 5u32 { "ARCHER BOSS" }
+    else if f == 10u32 { "MAGE BOSS" }
+    else { "WARDEN" }
+}
+
+pub fn floor_name(f: u32) -> [u8] {
+    if f == 1u32 { "SUNKEN CRYPT" }
+    else if f == 2u32 { "IRON CATACOMBS" }
+    else if f == 3u32 { "CRIMSON SANCTUM" }
+    else if f == 4u32 { "BONE VAULT" }
+    else if f == 5u32 { "DEADEYE GALLERY" }
+    else if f == 6u32 { "ASHEN LABYRINTH" }
+    else if f == 7u32 { "OBSIDIAN KEEP" }
+    else if f == 8u32 { "PLAGUE CISTERN" }
+    else if f == 9u32 { "SHADE CITADEL" }
+    else { "ARCANE THRONE" }
+}
+
+pub fn floor_save_key(f: u32) -> [u8] {
+    if f == 1u32 { "best_f1" }
+    else if f == 2u32 { "best_f2" }
+    else if f == 3u32 { "best_f3" }
+    else if f == 4u32 { "best_f4" }
+    else if f == 5u32 { "best_f5" }
+    else if f == 6u32 { "best_f6" }
+    else if f == 7u32 { "best_f7" }
+    else if f == 8u32 { "best_f8" }
+    else if f == 9u32 { "best_f9" }
+    else { "best_f10" }
+}
+
+pub fn part_color(cid: u8) -> blood2d.math.Color {
+    if cid == 0u8 { blood2d.math.Color.from_hex(0x38BDF8, 0.9) }
+    else if cid == 1u8 { blood2d.math.Color.from_hex(0xF43F5E, 0.95) }
+    else if cid == 2u8 { blood2d.math.Color.from_hex(0xFACC15, 0.95) }
+    else if cid == 3u8 { blood2d.math.Color.from_hex(0x10B981, 0.95) }
+    else { blood2d.math.Color.from_hex(0xFF7A00, 0.95) }
+}
