@@ -3,7 +3,16 @@
 </p>
 
 <p align="center">
-  Portrait, one-thumb <b>maze dungeon survivors</b> built with <a href="https://github.com/sapatevaibhav/blood2D"><b>Blood2D</b></a> · Blood <code>0.0.26</code> · Android Vulkan &amp; AAudio · <code>1.7 MB</code> AAB
+  Portrait, one-thumb <b>maze dungeon survivors</b> built with <a href="https://github.com/sapatevaibhav/blood2D"><b>Blood2D</b></a> · Blood <code>0.0.28</code> · Android Vulkan &amp; AAudio · <code>1.7 MB</code> AAB
+</p>
+
+<p align="center">
+  <a href="https://play.google.com/store/apps/details?id=dev.blood2d.bloodwave">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://playbadges.pavi2410.com/badge/full?id=dev.blood2d.bloodwave&theme=dark">
+      <img alt="Get it on Google Play" src="https://playbadges.pavi2410.com/badge/full?id=dev.blood2d.bloodwave">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
@@ -39,7 +48,7 @@ tools/            Standalone build, asset packer, and CLI scripts
 
 Standalone — no external Blood2D checkout required.
 
-**Requires:** [Blood `0.0.26`](https://github.com/anomalyco/blood/releases), JDK 17+, Android SDK (`platform 36`), NDK `28.2.13676358`, and an `arm64-v8a` Android device (API 28+). Gradle `8.14.5` is included via `runtime/android/gradlew`.
+**Requires:** [Blood `0.0.28`](https://github.com/anomalyco/blood/releases), JDK 17+, Android SDK (`platform 36`), NDK `28.2.13676358`, and an `arm64-v8a` Android device (API 28+). Gradle `8.14.5` is included via `runtime/android/gradlew`.
 
 ```sh
 ./tools/blood2d doctor          # Check toolchain & connected device
